@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use sekisho_core::access::{Access, can_use};
 use sekisho_core::agents::AccessGrant;
@@ -28,7 +29,7 @@ use crate::sessions::ENDED_SESSIONS_KEPT;
 use crate::signing_keys;
 use crate::tool_grants::{ToolAccess, tool_access_in};
 use crate::users::{UserAccess, accesses, user_accesses};
-use crate::{Result, Store, StoreError};
+use crate::{Result, Store, StoreError, patience};
 
 /// An environment key, without its secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -551,10 +552,20 @@ impl Store {
     /// Every key, environment, user and recently ended session in one
     /// consistent read, for the auth cache.
     pub async fn auth_snapshot(&self, now: OffsetDateTime) -> Result<AuthSnapshot> {
+        self.auth_snapshot_within(now, patience::MOST).await
+    }
+
+    /// [`Store::auth_snapshot`], which PostgreSQL gives up soon after `limit`.
+    pub async fn auth_snapshot_within(
+        &self,
+        now: OffsetDateTime,
+        limit: Duration,
+    ) -> Result<AuthSnapshot> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("set transaction isolation level repeatable read, read only")
             .execute(&mut *tx)
             .await?;
+        patience::limit_transaction(&mut tx, limit).await?;
         let mut key_rows = sqlx::query(concat!(select_keys!(), " order by k.id"))
             .fetch_all(&mut *tx)
             .await?

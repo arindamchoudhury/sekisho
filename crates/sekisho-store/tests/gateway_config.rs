@@ -1,27 +1,39 @@
 mod common;
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use sekisho_core::secret_box::SecretBox;
 use sekisho_store::StoreError;
+
+const LIMIT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
 async fn versions_change_only_with_content() {
     let (store, sb) = common::store().await;
     assert_eq!(store.gateway_config_after(&sb, 0).await.unwrap(), None);
-    let v1 = store.save_gateway_config(&sb, "binds: []\n").await.unwrap();
+    let v1 = store
+        .save_gateway_config(&sb, "binds: []\n", LIMIT)
+        .await
+        .unwrap();
     assert!(v1 > 0);
     assert_eq!(
-        store.save_gateway_config(&sb, "binds: []\n").await.unwrap(),
+        store
+            .save_gateway_config(&sb, "binds: []\n", LIMIT)
+            .await
+            .unwrap(),
         v1
     ); // same content
     let v2 = store
-        .save_gateway_config(&sb, "binds: [] # changed\n")
+        .save_gateway_config(&sb, "binds: [] # changed\n", LIMIT)
         .await
         .unwrap();
     assert!(v2 > v1);
     assert_eq!(
-        store.save_gateway_config(&sb, "binds: []\n").await.unwrap(),
+        store
+            .save_gateway_config(&sb, "binds: []\n", LIMIT)
+            .await
+            .unwrap(),
         v2 + 1
     ); // back again is a change
     let latest = v2 + 1;
@@ -53,7 +65,7 @@ async fn versions_change_only_with_content() {
 async fn configs_are_sealed_at_rest() {
     let (store, sb) = common::store().await;
     let yaml = "binds: []\n# backendAuth: sk-provider-secret-123\n";
-    let version = store.save_gateway_config(&sb, yaml).await.unwrap();
+    let version = store.save_gateway_config(&sb, yaml, LIMIT).await.unwrap();
     let rows: Vec<String> = sqlx::query_scalar("select row_to_json(g)::text from gateway_config g")
         .fetch_all(store.pool())
         .await
@@ -83,7 +95,7 @@ async fn only_recent_versions_are_kept() {
     let mut latest = 0;
     for n in 0..25 {
         latest = store
-            .save_gateway_config(&sb, &format!("binds: [] # {n}\n"))
+            .save_gateway_config(&sb, &format!("binds: [] # {n}\n"), LIMIT)
             .await
             .unwrap();
     }
@@ -107,7 +119,10 @@ async fn concurrent_saves_of_one_config_make_one_version() {
         .map(|_| {
             let s = store.clone();
             let sb = sb.clone();
-            tokio::spawn(async move { s.save_gateway_config(&sb, "binds: [] # replicas\n").await })
+            tokio::spawn(async move {
+                s.save_gateway_config(&sb, "binds: [] # replicas\n", LIMIT)
+                    .await
+            })
         })
         .collect();
     let mut versions = HashSet::new();

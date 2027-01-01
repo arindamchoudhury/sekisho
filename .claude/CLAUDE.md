@@ -64,20 +64,26 @@ still never part of the public documentation. Where they are:
    in the same change. Then run the `auditing-sekisho-docs` skill.
 6. Mark something **(decided)** only when the user decided it. Choices Claude
    makes are **(our call)**.
-7. **Learn from ACH and Obot; don't copy them.** Before settling a choice in
-   a design, a plan or the code (an API shape, a security detail, how a
-   feature behaves):
+7. **Always look for the industry standard and the best approach; learn from
+   ACH and Obot, don't copy them.** Before settling a choice in a design, a
+   plan, a bug fix or the code (an API shape, a security detail, how a
+   feature behaves), and before writing the code for it:
+   - research the industry standards and the best current approach, every
+     time: the RFCs and specifications that apply, the official
+     documentation, and how mature projects solve it. Use primary sources
+     and name them with their version or date. ACH and Obot alone are never
+     enough;
    - fetch the latest of [ACH](https://github.com/ackstorm/ach) and
-     [Obot](https://github.com/obot-platform/obot) first. Use the local
+     [Obot](https://github.com/obot-platform/obot) before reading them. Use the local
      clones `CLAUDE.local.md` names, if any (`git fetch`, then
      `git pull --ff-only` when clean); otherwise `git clone`;
    - read how both do it, at which commit: what their users expect, and
      what went wrong for them. One of them, or a checkout that wasn't
      fetched, isn't enough;
-   - then choose the best design on its own merits: the RFCs and standards
-     that apply, security, simplicity, what Sekisho's users need. Their way
-     is evidence, not a template. Improve on both where they fall short, and
-     say where Sekisho differs and why;
+   - then choose the best design on its own merits: the standards, security,
+     simplicity, what Sekisho's users need. ACH's and Obot's way is
+     evidence, not a template. Improve on both where they fall short, and
+     say where Sekisho differs from them or from a standard, and why;
    - only read their code, never run it. Decisions still follow rules 5
      and 6.
 

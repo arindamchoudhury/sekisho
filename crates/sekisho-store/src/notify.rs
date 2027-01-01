@@ -1,14 +1,17 @@
 //! Change notifications between replicas, over PostgreSQL `LISTEN/NOTIFY`.
 
+use std::pin::pin;
 use std::time::Duration;
 
-use sqlx::postgres::PgListener;
-use sqlx::{PgConnection, PgPool};
+use sqlx::postgres::{PgListener, PgNotification, PgPoolOptions};
+use sqlx::{Acquire, Connection, PgConnection, PgPool};
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::{Result, Store};
+use crate::patience::retry_pause;
+use crate::{Result, Store, limited};
 
 /// The PostgreSQL channel every change is announced on.
 pub const CHANNEL: &str = "sekisho_changes";
@@ -93,11 +96,16 @@ pub async fn notify(conn: &mut PgConnection, kind: ChangeKind) -> Result<()> {
 impl Store {
     /// Streams changes committed by any replica. Notifications sent while the
     /// listening connection is down are lost, so after it reconnects every
-    /// kind is reported once and listeners reload everything.
+    /// kind is reported once and listeners reload everything. A connection
+    /// that went silent is noticed within [`QUIET`] and [`LISTEN_LIMIT`]
+    /// together, 10 s.
     ///
-    /// The stream holds one of the pool's connections while it is alive, and
-    /// ends when the pool is closed.
+    /// The stream has a connection of its own besides the pool's, and ends
+    /// when the pool is closed.
     pub async fn listen(&self) -> Result<impl Stream<Item = ChangeKind> + Send + Unpin + 'static> {
+        if self.pool.is_closed() {
+            return Err(sqlx::Error::PoolClosed.into());
+        }
         let listener = subscribe(&self.pool).await?;
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(forward(self.pool.clone(), listener, tx));
@@ -105,21 +113,59 @@ impl Store {
     }
 }
 
+/// How long a listening connection may be quiet before it is asked whether it
+/// still works.
+const QUIET: Duration = Duration::from_secs(5);
+
+/// How long that answer may take, and how long connecting and subscribing may.
+const LISTEN_LIMIT: Duration = Duration::from_secs(5);
+
+/// A new listener on a new connection: one whose `LISTEN` failed can lose
+/// notifications when it is used again (sqlx#4592).
 async fn subscribe(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
-    let mut listener = PgListener::connect_with(pool).await?;
-    // `forward` reconnects: sqlx 0.9.1 tries again without a pause after most
-    // errors.
-    listener.eager_reconnect(false);
-    listener.listen(CHANNEL).await?;
-    Ok(listener)
+    // A `PgListener` takes its connection from a pool. This one is its own:
+    // dropping a listener whose connection went silent holds that connection
+    // until TCP gives up, which would take a place in the shared pool.
+    let own = PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let connect = async {
+        let mut listener = PgListener::connect_with(&own).await?;
+        // `forward` reconnects: sqlx 0.9.1 tries again without a pause after
+        // most errors.
+        listener.eager_reconnect(false);
+        listener.listen(CHANNEL).await?;
+        Ok(listener)
+    };
+    limited(LISTEN_LIMIT, "couldn't connect and subscribe", connect).await
+}
+
+/// The next notification, or `None` when the connection was closed. A quiet
+/// connection is asked for an answer now and then: one that was dropped
+/// without being closed, by a NAT or a host that disappeared, never reports
+/// an error.
+async fn receive(listener: &mut PgListener) -> Result<Option<PgNotification>, sqlx::Error> {
+    loop {
+        // Giving up waiting loses nothing: sqlx takes only whole messages
+        // from its buffer. The ping keeps the notifications it meets.
+        if let Ok(received) = timeout(QUIET, listener.try_recv()).await {
+            return received;
+        }
+        let ping = async { listener.acquire().await?.ping().await };
+        limited(LISTEN_LIMIT, "the connection didn't answer", ping).await?;
+    }
 }
 
 /// Runs until the stream is dropped or the pool is closed.
 async fn forward(pool: PgPool, mut listener: PgListener, tx: mpsc::Sender<ChangeKind>) {
+    let mut closed = pin!(pool.close_event());
     loop {
         let received = tokio::select! {
             () = tx.closed() => return,
-            received = listener.try_recv() => received,
+            () = &mut closed => return,
+            received = receive(&mut listener) => received,
         };
         let kinds = match received {
             Ok(Some(n)) => ChangeKind::parse(n.payload()).into_iter().collect(),
@@ -138,7 +184,7 @@ async fn forward(pool: PgPool, mut listener: PgListener, tx: mpsc::Sender<Change
                     if wait {
                         tokio::select! {
                             () = tx.closed() => return,
-                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            () = tokio::time::sleep(retry_pause()) => {}
                         }
                     }
                     match subscribe(&pool).await {

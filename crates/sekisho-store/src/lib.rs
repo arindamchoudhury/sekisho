@@ -26,6 +26,7 @@ pub mod notify;
 mod oauth_clients;
 mod oauth_state;
 mod offboarding;
+mod patience;
 mod providers;
 pub mod replicas;
 mod sessions;
@@ -39,8 +40,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sekisho_core::audit::AuditContext;
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgConnection, PgPool};
 use tokio::sync::Semaphore;
 
 use crate::address::OwnAddresses;
@@ -77,6 +78,7 @@ pub use oauth_state::{
     DEVICE_INTERVAL, Device, DevicePoll, DeviceStart, NewAuthRequest, NewCode, SLOW_DOWN_STEP,
 };
 pub use offboarding::{AgentCover, Offboarded};
+pub use patience::{OwnConnection, Patience, retry_pause};
 pub use providers::{
     CredentialKind, NewProvider, Provider, ProviderCredential, ProviderOptions, ProviderUpdate,
 };
@@ -119,6 +121,51 @@ const CONNECTION_LIMITS: [(&str, &str); 2] = [
     ("lock_timeout", "30s"),
 ];
 
+/// How long an idle connection may take to show that it still works before it
+/// is used. One that went silent never answers. agentgateway gives a hook 2 s,
+/// so a request that meets one such connection still has time for a new one.
+const PING_BEFORE: Duration = Duration::from_secs(1);
+
+/// The same for a connection that comes back. Nobody waits for it, and one
+/// whose query was given up answers only once PostgreSQL has ended that query.
+const PING_AFTER: Duration = Duration::from_secs(10);
+
+/// `work`, or an error that says what didn't happen once `limit` has passed.
+async fn limited<T>(
+    limit: Duration,
+    what: &str,
+    work: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, sqlx::Error> {
+    tokio::time::timeout(limit, work).await.unwrap_or_else(|_| {
+        let late = format!("{what} within {} s", limit.as_secs());
+        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, late);
+        Err(sqlx::Error::Io(late))
+    })
+}
+
+async fn ping(conn: &mut PgConnection, limit: Duration) -> Result<(), sqlx::Error> {
+    limited(limit, "the connection didn't answer", conn.ping()).await
+}
+
+/// A pool of up to `connections`, whose checks have limits.
+fn pool_options(connections: u32) -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(connections)
+        // sqlx's own check before use has no limit, so one connection that
+        // went silent would use up the 30 s a query may wait for one.
+        .test_before_acquire(false)
+        .before_acquire(|conn, _| {
+            Box::pin(async move { ping(conn, PING_BEFORE).await.map(|()| true) })
+        })
+        // Nor has its check of a returned connection: one given up while it
+        // waited for an answer would keep its place in the pool until TCP
+        // gives up, after many minutes (sqlx#4349). One given up while it
+        // still had much to send keeps it all the same.
+        .after_release(|conn, _| {
+            Box::pin(async move { ping(conn, PING_AFTER).await.map(|()| true) })
+        })
+}
+
 /// How many charges may run at once in a pool of `connections`, and how many
 /// reads of the audit: a quarter of it for each, so waiting on one busy
 /// budget, or many exports, leaves the rest to everything else.
@@ -148,8 +195,7 @@ pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 impl Store {
     pub async fn connect(url: &str, options: StoreOptions) -> Result<Self> {
         let connect = url.parse::<PgConnectOptions>()?.options(CONNECTION_LIMITS);
-        let pool = PgPoolOptions::new()
-            .max_connections(options.max_connections)
+        let pool = pool_options(options.max_connections)
             .connect_with(connect)
             .await?;
         Ok(Self {
@@ -160,6 +206,20 @@ impl Store {
             audit_held_back: Arc::default(),
             own: Arc::default(),
         })
+    }
+
+    /// This handle with one connection of its own instead of the pool, opened
+    /// when first needed. It stays open while it works: PostgreSQL may have no
+    /// room for a new one just when a revocation must be read.
+    fn with_own_pool(&self) -> Self {
+        let connect = (*self.pool.connect_options()).clone();
+        Self {
+            pool: pool_options(1)
+                .max_lifetime(None)
+                .idle_timeout(None)
+                .connect_lazy_with(connect),
+            ..self.clone()
+        }
     }
 
     /// This handle, told where Sekisho itself answers: an A2A agent at one of

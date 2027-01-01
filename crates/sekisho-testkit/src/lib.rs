@@ -7,7 +7,7 @@
 //! hosts, container registries and A2A agents catalogs reach. [`mcp_server`],
 //! [`upstream_oauth`] and [`stand_in_hooks`] stand in for MCP servers, their
 //! authorization server and Sekisho's gateway hooks, and [`webhooks`] for the
-//! receivers alerts go to.
+//! receivers alerts go to. [`proxy`] stands between a store and its PostgreSQL.
 
 pub mod a2a_agent;
 pub mod agents;
@@ -22,6 +22,7 @@ pub mod mcp_server;
 pub mod otlp;
 pub mod packages;
 pub mod people;
+pub mod proxy;
 pub mod registry;
 pub mod route_fields;
 pub mod shared;

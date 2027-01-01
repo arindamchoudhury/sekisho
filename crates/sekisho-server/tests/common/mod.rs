@@ -17,6 +17,7 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_server::app::{AppState, Settings, register_with_dex, service, start_publisher};
 use sekisho_server::catalog::CatalogSettings;
 use sekisho_testkit::people::{person, session_token};
+use sekisho_testkit::proxy::Proxy;
 use sekisho_testkit::{FakeDex, TestStore};
 use serde_json::{Value, json};
 use url::Url;
@@ -214,6 +215,19 @@ pub async fn app_for_audit(settings: Settings, connections: u32) -> TestApp {
             .with_audit_delay(Duration::ZERO)
     })
     .await
+}
+
+/// [`app`], whose server reaches the database through a proxy.
+pub async fn app_behind_proxy() -> (TestApp, Proxy) {
+    let mut kept = None;
+    let app = serve_over(FakeDex::new(), settings(), async |store| {
+        let options = sekisho_store::StoreOptions::default();
+        let (proxy, through) = Proxy::before(store, options).await;
+        kept = Some(proxy);
+        through
+    })
+    .await;
+    (app, kept.unwrap())
 }
 
 /// The server over the handle of the throwaway store that `served` makes.

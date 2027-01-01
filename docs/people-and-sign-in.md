@@ -177,7 +177,9 @@ While Dex can't be reached, signing in and refreshing answer 503 and
 change nothing; they never succeed unchecked.
 
 On the gateway, a session that ends (logout, revocation, disabling,
-offboarding) cuts that person's running streams about a second later. When a
+offboarding) cuts that person's running streams about a second later, or later
+when a replica has [trouble reaching the
+database](running.md#when-the-database-doesnt-answer). When a
 session's [time is up](#how-long-a-session-lasts), new requests are refused
 at once and its running streams are cut within about a minute. An access
 token that merely expires during a stream doesn't cut it.

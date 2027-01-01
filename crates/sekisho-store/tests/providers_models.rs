@@ -665,22 +665,6 @@ async fn listener_reports_everything_after_reconnect() {
 }
 
 #[tokio::test]
-async fn listener_stops_when_the_pool_closes() {
-    let (store, _sb) = common::store().await;
-    let mut rx = store.listen().await.unwrap();
-    // close() waits for every connection, including the listener's.
-    tokio::time::timeout(Duration::from_secs(5), store.pool().close())
-        .await
-        .expect("the listener gives its connection back");
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), rx.next())
-            .await
-            .unwrap(),
-        None
-    );
-}
-
-#[tokio::test]
 async fn migrate_twice_is_harmless() {
     let (store, _sb) = common::store().await;
     store.migrate().await.unwrap();

@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -26,7 +27,7 @@ use sekisho_hooks::cache::AuthCache;
 use sekisho_mcp::McpState;
 use sekisho_outbound::{Outbound, OwnAddresses};
 use sekisho_store::audit::AuditWriter;
-use sekisho_store::{ChangeKind, Store, StoreError};
+use sekisho_store::{ChangeKind, OwnConnection, Patience, Store, StoreError, retry_pause};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -664,35 +665,51 @@ fn changes_config(kind: ChangeKind) -> bool {
     )
 }
 
-/// How soon a failed publish is tried again.
-const PUBLISH_RETRY: Duration = Duration::from_secs(1);
+/// The publisher's connection, and how long a publish's two parts on the
+/// database may take. Rendering and validating between them aren't limited:
+/// they wait on nothing.
+struct Publishing {
+    connection: OwnConnection,
+    read: Patience,
+    save: Patience,
+}
 
 /// Publishes the current config, then again after every change that alters
 /// it, every `republish` regardless (saves are de-duplicated, so this costs a
-/// render and a compare), and [`PUBLISH_RETRY`] after a failure. Subscribes
+/// render and a compare), and about a second after a failure. Subscribes
 /// before the first publish, so no change is missed.
 pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreError> {
     let mut changes = state.store().listen().await?;
-    let mut failed = publish(state).await.is_none();
+    let mut publishing = Publishing {
+        connection: OwnConnection::new(state.store()),
+        read: Patience::new("reading the store for the gateway config"),
+        save: Patience::new("saving the gateway config"),
+    };
+    let mut failed = publish(state, &mut publishing).await.is_none();
     let state = state.clone();
     Ok(tokio::spawn(async move {
         let mut timer = tokio::time::interval(state.inner.republish);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         timer.tick().await; // the first tick is immediate
-        loop {
-            tokio::select! {
-                change = changes.next() => match change {
-                    Some(kind) if changes_config(kind) => {
-                        // Take whatever else is already queued, so a burst renders once.
-                        while let Ok(Some(_)) = tokio::time::timeout(Duration::ZERO, changes.next()).await {}
-                    }
-                    Some(_) => continue,
-                    None => break,
-                },
-                _ = timer.tick() => {}
-                () = tokio::time::sleep(PUBLISH_RETRY), if failed => {}
+        'publishes: loop {
+            // Changes that don't matter here don't put the retry off.
+            let mut retry = pin!(tokio::time::sleep(retry_pause()));
+            loop {
+                tokio::select! {
+                    change = changes.next() => match change {
+                        Some(kind) if changes_config(kind) => {
+                            // Take whatever else is already queued, so a burst renders once.
+                            while let Ok(Some(_)) = tokio::time::timeout(Duration::ZERO, changes.next()).await {}
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break 'publishes,
+                    },
+                    _ = timer.tick() => break,
+                    () = &mut retry, if failed => break,
+                }
             }
-            failed = publish(&state).await.is_none();
+            failed = publish(&state, &mut publishing).await.is_none();
         }
         tracing::warn!("change notifications ended; gateway config publishing stopped");
     }))
@@ -700,23 +717,29 @@ pub async fn start_publisher(state: &AppState) -> Result<JoinHandle<()>, StoreEr
 
 /// Renders, validates and saves the gateway config. An invalid render keeps
 /// the previous version. Returns the latest version, or `None` on failure.
-pub async fn publish(state: &AppState) -> Option<i64> {
+async fn publish(state: &AppState, publishing: &mut Publishing) -> Option<i64> {
     let inner = &state.inner;
-    let snapshot = match build_snapshot(
-        &inner.store,
-        &inner.secret_box,
-        &inner.hooks,
-        inner.auth.public_url.as_str(),
-        inner.gateway_url.as_str(),
-    )
-    .await
-    {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            tracing::error!(%error, "reading the store for the gateway config failed");
-            return None;
-        }
-    };
+    let Publishing {
+        connection,
+        read,
+        save,
+    } = publishing;
+    let snapshot = connection
+        .within(read, async |store, _| {
+            build_snapshot(
+                &store,
+                &inner.secret_box,
+                &inner.hooks,
+                inner.auth.public_url.as_str(),
+                inner.gateway_url.as_str(),
+            )
+            .await
+            .inspect_err(|error| {
+                tracing::error!(%error, "reading the store for the gateway config failed");
+            })
+            .ok()
+        })
+        .await?;
     let yaml = render(&snapshot, &inner.render);
     if let Err(errors) = validate(&yaml) {
         tracing::error!(
@@ -725,29 +748,28 @@ pub async fn publish(state: &AppState) -> Option<i64> {
         );
         return None;
     }
-    match inner
-        .store
-        .save_gateway_config(&inner.secret_box, &yaml)
-        .await
-    {
-        Ok(version) => {
-            let newer = inner.published.send_if_modified(|current| {
-                let newer = version > *current;
-                if newer {
-                    *current = version;
-                }
-                newer
-            });
-            if newer {
-                tracing::info!(version, "gateway config published");
-            }
-            Some(version)
+    // A save given up after PostgreSQL committed it is no harm: the next one
+    // finds the same config and returns its version.
+    let version = connection
+        .within(save, async |store, limit| {
+            store
+                .save_gateway_config(&inner.secret_box, &yaml, limit)
+                .await
+                .inspect_err(|error| tracing::error!(%error, "saving the gateway config failed"))
+                .ok()
+        })
+        .await?;
+    let newer = inner.published.send_if_modified(|current| {
+        let newer = version > *current;
+        if newer {
+            *current = version;
         }
-        Err(error) => {
-            tracing::error!(%error, "saving the gateway config failed");
-            None
-        }
+        newer
+    });
+    if newer {
+        tracing::info!(version, "gateway config published");
     }
+    Some(version)
 }
 
 #[cfg(test)]

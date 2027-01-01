@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use sekisho_core::agents::{AgentLevel, Subject};
 use sekisho_core::audit::AuditContext;
 use sekisho_core::formats::ProviderKind;
 use sekisho_core::keys::{EnvKeyId, hash_secret, parse_token};
-use sekisho_core::names::{EnvName, ModelName, ProviderName};
+use sekisho_core::names::{AgentName, EnvName, ModelName, ProviderName};
 use sekisho_hooks::cache::{AuthCache, CachedKey};
-use sekisho_store::{EnvironmentSpec, NewModel, NewProvider, Store};
+use sekisho_store::{EnvironmentSpec, NewModel, NewProvider, Store, StoreOptions};
+use sekisho_testkit::proxy::{Proxy, waits_for};
 use time::OffsetDateTime;
 use tokio::time::{Instant, sleep};
 
@@ -215,6 +217,162 @@ async fn safety_net_catches_unannounced_changes() {
         .unwrap();
     eventually(Duration::from_secs(2), "unannounced suspension", || {
         cache.key(&key.id).is_some_and(|k| k.suspended)
+    })
+    .await;
+}
+
+/// A key of Alice's in an environment of its own, and its ID.
+async fn a_key(store: &Store) -> EnvKeyId {
+    let data = env(store, "data-team").await;
+    let alice = sekisho_testkit::people::person(store, "alice@example.com", &["eng"]).await;
+    let (key, _) = store
+        .create_key(&data, alice, "ci", None, &AuditContext::system())
+        .await
+        .unwrap();
+    key.id
+}
+
+async fn suspend_and_notify(store: &Store, key: &EnvKeyId) {
+    sqlx::query("update env_keys set suspended = true where id = $1")
+        .bind(key.as_str())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("select pg_notify($1, 'keys')")
+        .bind(sekisho_store::notify::CHANNEL)
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+/// A reload that fails is tried again soon, not at the next change or the
+/// 30 s reload.
+#[tokio::test]
+async fn a_failed_reload_is_tried_again_soon() {
+    let (store, _) = sekisho_testkit::store().await;
+    let key = a_key(&store).await;
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    cache.spawn_refresh(store.clone());
+    // Let the refresh task subscribe and reload before the change.
+    sleep(Duration::from_secs(1)).await;
+    // No reload can read the agents' grants for a moment.
+    sqlx::query("alter table agent_access rename to agent_access_away")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    suspend_and_notify(&store, &key).await;
+    sleep(Duration::from_millis(1500)).await;
+    assert!(
+        cache.key(&key).is_some_and(|k| !k.suspended),
+        "the reload was meant to fail"
+    );
+    sqlx::query("alter table agent_access_away rename to agent_access")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    eventually(Duration::from_secs(5), "the suspension", || {
+        cache.key(&key).is_some_and(|k| k.suspended)
+    })
+    .await;
+}
+
+/// A reload whose connection goes silent in the middle of a query is given
+/// up and tried again on another connection.
+#[tokio::test]
+async fn a_reload_that_hangs_is_given_up_and_tried_again() {
+    let (store, _) = sekisho_testkit::store().await;
+    let key = a_key(&store).await;
+    let (proxy, through) = Proxy::before(&store, StoreOptions::default()).await;
+    let cache = AuthCache::load(&through, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    cache.spawn_refresh(through.clone());
+    sleep(Duration::from_secs(1)).await;
+    // Holds the next reload in its query until the connection is silent.
+    let mut held = store.pool().begin().await.unwrap();
+    sqlx::query("lock table agent_access in access exclusive mode")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    suspend_and_notify(&store, &key).await;
+    waits_for(&store, "agent_access").await;
+    proxy.stall();
+    held.rollback().await.unwrap();
+    eventually(Duration::from_secs(20), "the suspension", || {
+        cache.key(&key).is_some_and(|k| k.suspended)
+    })
+    .await;
+}
+
+/// A healthy database whose reads take longer than the first limit: the
+/// limit grows until the reload fits, so the change still arrives.
+#[tokio::test]
+async fn a_reload_slower_than_its_first_limit_still_succeeds() {
+    let (store, _) = sekisho_testkit::store().await;
+    let key = a_key(&store).await;
+    let cache = AuthCache::load(&store, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    cache.spawn_refresh(store.clone());
+    // An agent with access, so that every plan reads the view below.
+    let admin = sekisho_testkit::people::person(&store, "ada@example.com", &[]).await;
+    let name = AgentName::parse("slow").unwrap();
+    store
+        .create_agent(&name, "", admin, &AuditContext::system())
+        .await
+        .unwrap();
+    store
+        .grant_access(
+            &name,
+            AgentLevel::Run,
+            &Subject::User(admin),
+            admin,
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    sleep(Duration::from_secs(1)).await;
+    let mut tx = store.pool().begin().await.unwrap();
+    for statement in [
+        "alter table agent_access rename to agent_access_fast",
+        "create view agent_access as select a.* from (select pg_sleep(6)) s \
+         left join agent_access_fast a on true where a.agent_id is not null",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let changed = Instant::now();
+    suspend_and_notify(&store, &key).await;
+    // 5 s given up, a pause, then 6 s within a limit of 10 s.
+    eventually(Duration::from_secs(30), "the suspension", || {
+        cache.key(&key).is_some_and(|k| k.suspended)
+    })
+    .await;
+    let took = changed.elapsed();
+    assert!(
+        took >= Duration::from_secs(11),
+        "no reload was slow: {took:?}"
+    );
+}
+
+/// Requests that hold every connection of the pool don't hold up a reload.
+#[tokio::test]
+async fn a_busy_pool_does_not_delay_a_reload() {
+    let (store, _) = sekisho_testkit::store().await;
+    let key = a_key(&store).await;
+    let options = StoreOptions { max_connections: 1 };
+    let busy = Store::connect(store.database_url(), options).await.unwrap();
+    let cache = AuthCache::load(&busy, ISSUER.into(), ISSUER.into())
+        .await
+        .unwrap();
+    cache.spawn_refresh(busy.clone());
+    sleep(Duration::from_secs(1)).await;
+    let _held = busy.pool().acquire().await.unwrap();
+    suspend_and_notify(&store, &key).await;
+    eventually(Duration::from_secs(4), "the suspension", || {
+        cache.key(&key).is_some_and(|k| k.suspended)
     })
     .await;
 }

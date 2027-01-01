@@ -3,9 +3,11 @@
 //! A config holds decrypted provider keys, so it is stored sealed with the
 //! install's `SecretBox`, and only the newest [`KEEP_VERSIONS`] are kept.
 
+use std::time::Duration;
+
 use sekisho_core::secret_box::{SecretBox, SecretError};
 
-use crate::{Result, Store, StoreError};
+use crate::{Result, Store, StoreError, patience};
 
 /// The advisory lock that serialises config writers across replicas: the
 /// ASCII bytes of "sekisho".
@@ -23,8 +25,17 @@ impl Store {
     /// Saves `yaml` as a new version unless it equals the latest one, and
     /// returns the latest version either way. Older versions beyond
     /// [`KEEP_VERSIONS`] are deleted.
-    pub async fn save_gateway_config(&self, secret_box: &SecretBox, yaml: &str) -> Result<i64> {
+    ///
+    /// PostgreSQL gives the save up soon after `limit`, letting go of the
+    /// lock that every replica's save needs.
+    pub async fn save_gateway_config(
+        &self,
+        secret_box: &SecretBox,
+        yaml: &str,
+        limit: Duration,
+    ) -> Result<i64> {
         let mut tx = self.pool.begin().await?;
+        patience::limit_transaction(&mut tx, limit).await?;
         sqlx::query("select pg_advisory_xact_lock($1)")
             .bind(GATEWAY_CONFIG_LOCK)
             .execute(&mut *tx)

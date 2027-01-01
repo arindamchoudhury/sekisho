@@ -988,7 +988,7 @@ migrations **(our call** on the libraries).
 - The rendered configuration holds the providers' keys, so Sekisho stores it
   encrypted like them and keeps only the newest 10 versions **(our call)**.
   The controller re-renders on every change notification, retries a failed
-  publish after 1 s, and re-renders every 30 s anyway, so a change whose
+  publish after about 1 s (its limits: D397, section 9.5), and re-renders every 30 s anyway, so a change whose
   notification was lost still reaches the gateways **(our call)**.
 - A gateway that loses contact with Sekisho keeps serving its last good
   configuration. Its hooks still fail closed (section 9.5).
@@ -1270,6 +1270,63 @@ migrations **(our call** on the libraries).
   agentgateway's CEL takes it from the request's raw path, which
   agentgateway matches without percent-decoding or resolving dot segments,
   so the hook and the model router see the same environment (section 9.4).
+- **Changes arrive although a connection dies (our call, 2027-01-01, D397,
+  issues #78 and #79).** Research, with sources:
+  `.private/research/silent-database-connections.md`.
+  - Each listener has a connection of its own, outside the pool (two per
+    replica). After 5 s without a notification it is pinged, with a 5 s
+    limit; when that fails, or the connection is lost, a new listener
+    connects (5 s limit, a pause of 0.5 to 1.5 s between tries) and every
+    kind of change is reported, so everything reloads. #78 asked for a check
+    every 10 to 15 s with a short limit: asking sooner and waiting longer
+    finds a dead connection as soon, with fewer false alarms.
+  - The cache's reload has a connection of its own too, and the publisher
+    another (so four per replica outside the pool): behind busy requests, a
+    revocation would wait with them, and a slow publish must not hold one up.
+    After any failure the next try gets a new connection. One that works
+    stays open, since PostgreSQL may have no room for another.
+  - A reload, and the publisher's reads and its save, each get 5 s for a
+    connection and then a limit for the work: 5 s, doubled each time it runs
+    out, and three times what the work took after a success, between 5 s and
+    5 min. A fixed limit would keep a large install from ever reloading. The
+    price: after slow work, a connection that dies in the middle of the next
+    is noticed only when the raised limit ends. A failure is tried again
+    after 0.5 to 1.5 s. That pause doesn't grow, unlike the usual advice
+    (Google SRE, Amazon): a revocation waits on it, and each replica has one
+    such loop, not one per client. #29 may change the publisher's. PostgreSQL
+    ends the reload's and the save's transaction 1 s after that limit
+    (`transaction_timeout`), so an abandoned save lets go of the lock all
+    replicas share.
+  - The pool checks a connection for at most 1 s before use, half of the 2 s
+    agentgateway gives a hook, and for at most 10 s on its return, when
+    nobody waits; sqlx's own checks have no limit (sqlx#4349).
+  - The 30 s reload stays. A replica that can't refresh keeps serving from
+    its last copy without a time limit, as before. While it can't reach the
+    database at all:
+    - a new model request gets the gateway's own 403 after 2 s, since the
+      budget read waits up to 30 s for a connection; Sekisho's 503 comes only
+      when connecting fails at once. With `SEKISHO_HOOKS_FAIL_OPEN=authz` it
+      goes on without a budget check;
+    - calls to MCP servers without personal sign-in, and running model and
+      MCP streams, go on, checked against the copy. Calls to servers with
+      personal sign-in fail at the token exchange. A client just starting may
+      fail at `initialize` (a server with `keep_instructions`) or wait about
+      30 s for `tools/list`;
+    - an A2A call that names a task or context is refused, and so is one to
+      an agent told who calls once the signing key kept for 30 s is gone. Any
+      other reaches the agent, and its answer ends at the first ID it names.
+
+    There, a revoked session goes on until its access token expires (1 h by
+    default), and a revoked key until its own expiry, or for ever if it has
+    none. Whether a replica should refuse these too after a while is open for
+    the owner.
+  - Only a direct connection to PostgreSQL is recommended: PgBouncer refuses
+    the limits Sekisho sets as it connects, and a pooler in transaction mode
+    brings no notifications.
+  - Others: ACH (`9881c9ca`) listens on a connection of its own, without a
+    check, and retries a failed refresh only at the next change or after
+    5 min. Obot's storage library pings its listener after 60 s, River after
+    5 s.
 - **Agents run as service accounts with keys of their own (decided,
   2026-11-15),** not on a person's key: section 9.14. This reverses the
   earlier call (same day) that environment keys owned by people were enough.
@@ -4879,6 +4936,9 @@ real install yet:
   D396, section 9.14): the owner decided on `_meta` without its trace keys, on
   `icons`, and that unchanged tools keep their grants; the format prefix, the
   one-time move at a probe and the CLI that shows and asks are our call.
+- How changes still arrive when a database connection dies (2027-01-01; D397,
+  section 9.5): listeners, the reload and the publisher on connections of
+  their own, a ping when a listener is quiet, and limits with a retry.
 - How `make unix` runs in a container (2026-12-31; D395, section 10): a
   Compose file, a small image of its own, the checkout read-only.
 - How the weekly check works (2026-12-29; D390, section 10): Dependabot for

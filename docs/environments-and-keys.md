@@ -439,6 +439,8 @@ a revoked key stays revoked (409).
 A key that is revoked, suspended or expires, or whose owner loses access,
 is refused within about a second, and a stream already running with it is
 cut about a second later: the tool keeps what it got and gets no more.
+It takes longer when a replica has [trouble reaching the
+database](running.md#when-the-database-doesnt-answer).
 
 ### Narrower keys
 

@@ -417,7 +417,9 @@ or a session that ends cuts the stream about a second later. When a
 session's [time is up](people-and-sign-in.md#how-long-a-session-lasts), its
 next request is refused at once, and a stream that runs is cut within about a
 minute. This includes an MCP client's idle stream for server messages, and a
-tool call that is running.
+tool call that is running. It all takes longer when a replica has
+[trouble reaching the
+database](running.md#when-the-database-doesnt-answer).
 
 A server that is quarantined, or removed from the environment, cuts the same
 way every stream that was using it: a call for one of its tools, prompts,

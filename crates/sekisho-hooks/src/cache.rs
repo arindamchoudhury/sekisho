@@ -4,6 +4,7 @@
 //! change notifications from any replica.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::pin::pin;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
@@ -21,11 +22,12 @@ use sekisho_core::keys::EnvKeyId;
 use sekisho_core::names::EnvName;
 use sekisho_core::session_token::{PublicKey, SessionClaims};
 use sekisho_store::{
-    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, GrantRef, QuarantinedTargets,
-    ServerSignIn, Store, StoreError, ToolAccess,
+    AuthSnapshot, ChangeKind, ConnectionKey, EnvAgent, EnvServer, GrantRef, OwnConnection,
+    Patience, QuarantinedTargets, ServerSignIn, Store, StoreError, ToolAccess, retry_pause,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
@@ -254,6 +256,15 @@ impl AuthCache {
     pub async fn reload(&self, store: &Store) -> Result<(), StoreError> {
         let start = self.begin_reload();
         let snapshot = store.auth_snapshot(OffsetDateTime::now_utc()).await?;
+        self.finish_reload(start, snapshot);
+        Ok(())
+    }
+
+    /// [`AuthCache::reload`], which PostgreSQL gives up soon after `limit`.
+    async fn reload_within(&self, store: &Store, limit: Duration) -> Result<(), StoreError> {
+        let start = self.begin_reload();
+        let now = OffsetDateTime::now_utc();
+        let snapshot = store.auth_snapshot_within(now, limit).await?;
         self.finish_reload(start, snapshot);
         Ok(())
     }
@@ -1039,8 +1050,9 @@ impl AuthCache {
     }
 
     /// Reloads on `Keys`, `Environments`, `Users`, `Sessions`, `SigningKeys`,
-    /// `Catalog`, `McpServers` and `McpConnections` notifications from any replica, and every
-    /// [`SAFETY_NET`] regardless.
+    /// `Catalog`, `McpServers` and `McpConnections` notifications from any replica, every
+    /// [`SAFETY_NET`] regardless, and about a second after a reload that failed
+    /// or took too long ([`Patience`]).
     pub fn spawn_refresh(self: &Arc<Self>, store: Store) -> JoinHandle<()> {
         self.spawn_refresh_every(store, SAFETY_NET)
     }
@@ -1057,53 +1069,74 @@ impl AuthCache {
     }
 }
 
-/// Reloads the cache if it still exists; `false` once it is gone.
-async fn reload(cache: &Weak<AuthCache>, store: &Store) -> bool {
-    let Some(cache) = cache.upgrade() else {
-        return false;
-    };
-    if let Err(error) = cache.reload(store).await {
-        tracing::warn!(%error, "auth cache reload failed; keeping the previous data");
+/// Reloads the cache within its limits and says whether that worked; `None`
+/// once the cache is gone.
+async fn reload(
+    cache: &Weak<AuthCache>,
+    connection: &mut OwnConnection,
+    patience: &mut Patience,
+) -> Option<bool> {
+    let cache = cache.upgrade()?;
+    let reloaded = connection
+        .within(patience, async |store, limit| {
+            cache
+                .reload_within(&store, limit)
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "auth cache reload failed"))
+                .ok()
+        })
+        .await;
+    if reloaded.is_none() {
+        tracing::warn!("the auth cache keeps its previous data; reloading again in about a second");
     }
-    true
+    Some(reloaded.is_some())
 }
 
 async fn refresh(cache: Weak<AuthCache>, store: Store, safety_net: Duration) {
+    // Never behind the requests: on a busy replica a revocation would wait
+    // with them.
+    let mut connection = OwnConnection::new(&store);
+    let mut patience = Patience::new("auth cache reload");
     let mut changes = loop {
         match store.listen().await {
             Ok(changes) => break changes,
             Err(error) => {
                 tracing::warn!(%error, "auth cache cannot listen for changes; retrying");
-                if store.pool().is_closed() || cache.strong_count() == 0 {
+                // Until it can, it looks for changes itself.
+                if store.pool().is_closed()
+                    || reload(&cache, &mut connection, &mut patience)
+                        .await
+                        .is_none()
+                {
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(retry_pause()).await;
             }
         }
     };
-    // Changes between load() and the subscription were not announced to us.
-    if !reload(&cache, &store).await {
-        return;
-    }
     let mut ticker = tokio::time::interval(safety_net);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     ticker.tick().await; // the first tick is immediate
     loop {
-        tokio::select! {
-            change = changes.next() => match change {
-                Some(kind) if changes_auth(kind) => {
-                    // Take whatever else is already queued, so a burst reloads once.
-                    while let Ok(Some(_)) = tokio::time::timeout(Duration::ZERO, changes.next()).await {}
-                    if !reload(&cache, &store).await {
-                        return;
+        // The first time too: changes between load() and the subscription
+        // were not announced to us.
+        let Some(reloaded) = reload(&cache, &mut connection, &mut patience).await else {
+            return;
+        };
+        let mut retry = pin!(tokio::time::sleep(retry_pause()));
+        loop {
+            tokio::select! {
+                change = changes.next() => match change {
+                    Some(kind) if changes_auth(kind) => {
+                        // Take whatever else is already queued, so a burst reloads once.
+                        while let Ok(Some(_)) = tokio::time::timeout(Duration::ZERO, changes.next()).await {}
+                        break;
                     }
-                }
-                Some(_) => {}
-                None => return, // the pool was closed
-            },
-            _ = ticker.tick() => {
-                if !reload(&cache, &store).await {
-                    return;
-                }
+                    Some(_) => {}
+                    None => return, // the pool was closed
+                },
+                _ = ticker.tick() => break,
+                () = &mut retry, if !reloaded => break,
             }
         }
     }

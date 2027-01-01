@@ -179,7 +179,7 @@ but never quoting a secret.
 | Variable | Required | Meaning |
 |---|---|---|
 | `SEKISHO_DATABASE_URL` | yes | PostgreSQL, such as `postgres://sekisho:...@db/sekisho` |
-| `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20. At most a quarter of it (at least one) records spend at any time, so many requests ending on one budget don't keep new ones waiting |
+| `SEKISHO_DATABASE_MAX_CONNECTIONS` | no | The connection pool's size, 1 to 1000; default 20. Each replica opens about four more: two to listen for changes, one to reload its copy of the keys and one to publish the gateway's config. PostgreSQL's own `max_connections` needs room for all of them; without it, `serve` may not start, and a running replica that loses one of them hears of changes late, such as a revoked key, until there is room. At most a quarter of it (at least one) records spend at any time, so many requests ending on one budget don't keep new ones waiting |
 | `SEKISHO_ENCRYPTION_KEY` | yes | Standard base64 of 32 random bytes (`openssl rand -base64 32`). It encrypts provider credentials, signing keys, and the URLs and secrets of [webhooks](alerts.md) in the database: keep it safe, and keep it the same |
 | `SEKISHO_PUBLIC_URL` | yes | Where people and programs reach Sekisho, such as `https://sekisho.example.com` |
 | `SEKISHO_GATEWAY_URL` | no | Where coding tools reach agentgateway, such as `https://ai.example.com`: each environment's delivery document gives tools `<this>/env/<name>` as their model routes' base. Default: `SEKISHO_PUBLIC_URL`, for an ingress that sends `/env/` and `/.well-known/oauth-protected-resource/env/` to agentgateway and the rest to Sekisho. A path in this URL comes before `env/` in both |
@@ -224,6 +224,44 @@ never be published. Browsers reach Dex only at `SEKISHO_DEX_ISSUER`.
 
 At start, `serve` registers itself with Dex in the background. Until that
 succeeds, signing in answers 503, and it keeps trying.
+
+## When the database doesn't answer
+
+Every replica keeps a copy of the keys, people and access it checks requests
+against, and hears of changes from PostgreSQL. When that goes wrong it
+recovers by itself:
+
+- **The connection it hears of changes on** may drop without being closed,
+  when a NAT or a load balancer forgets idle connections or the database's
+  host disappears. That is noticed within about 10 seconds. The replica then
+  connects again and reloads everything, so a change made meanwhile, such as
+  a revoked key, is applied then.
+- **A reload that fails or takes too long** is given up and tried again about a
+  second later. The limit starts at 5 seconds and grows while the database is
+  slow, to at most 5 minutes, so a large install still gets through. After a
+  slow time, a connection that dies in the middle of a reload is therefore
+  noticed later. Publishing the gateway's config works the same way.
+
+Both have connections of their own, so they don't wait behind requests.
+
+**While a replica can't reach the database at all**, it keeps its last copy,
+however old, and logs `the auth cache keeps its previous data` at each try:
+
+| Traffic | What happens |
+|---|---|
+| New model requests | Refused, since budgets can't be read: usually agentgateway's own 403 after 2 seconds, sometimes Sekisho's 503. With `authz` in [`SEKISHO_HOOKS_FAIL_OPEN`](#settings) they go through without a budget check |
+| Calls to MCP servers nobody signs in to | Go on, checked against the copy. A tool that is just starting may fail to connect (a server with `keep_instructions`) or wait about 30 seconds for its list of tools |
+| Calls to MCP servers people [sign in to](mcp.md#connecting-your-accounts) | Fail |
+| Agent (A2A) calls that continue a task or conversation, or go to an agent that is told who calls | Refused |
+| Other agent calls | May still reach the agent, which does the work, but the answer is cut off once it names a task or conversation |
+| Model and MCP streams already running | Go on, checked against the copy. Their spend may be lost, which is logged as an error |
+
+So a key revoked through a replica that still reaches the database can keep
+working on one that doesn't, for the calls and streams that go on.
+
+Connect Sekisho to PostgreSQL directly, without a pooler such as PgBouncer.
+Sekisho sets limits as it connects, which PgBouncer refuses by default, and
+a pooler in transaction mode brings no change notifications.
 
 ## The services listener
 

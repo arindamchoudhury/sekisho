@@ -1739,3 +1739,10 @@ needed.
   to it at the first probe; `grants pending` lists stale grants; `sekisho grants
   approve` shows, asks and sends the digest. Three reviewers and a judge: 1
   Important, 14 Minor, all fixed (reports in `.superpowers/sdd/issue-73/`).
+- **Issues #78 and #79 (2027-01-01):** revocations still arrive when a database
+  connection dies (D397): quiet listeners are pinged, reloads and publishing
+  have limits and retries, and each has a connection of its own. Rule 7 of
+  `.claude/CLAUDE.md` now asks for the industry standard every time (the
+  owner). Three reviewers and a judge: 3 Important, the rest Minor, all fixed
+  but some missing tests (for #47) and what is separate
+  work (reports in `.superpowers/sdd/issue-78-79/`).
