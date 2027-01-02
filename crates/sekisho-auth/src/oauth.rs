@@ -33,7 +33,9 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::AuthState;
-use crate::clients::{self, AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, TOKEN_EXCHANGE};
+use crate::clients::{
+    self, AUTHORIZATION_CODE, ClientError, DEVICE_CODE, REFRESH_TOKEN, TOKEN_EXCHANGE,
+};
 use crate::connect;
 use crate::dex::{DEX_TIMEOUT, DexError};
 use crate::refusals::{sign_in_failed, visitor};
@@ -589,33 +591,40 @@ async fn finish(
                 flow,
                 client_id: &client_id,
             });
-            let user = finish_sign_in(&state, &dex_code, &dex_verifier, &nonce, via, &ctx)
+            let signed_in = finish_sign_in(&state, &dex_code, &dex_verifier, &nonce, via, &ctx)
                 .await
                 .map_err(|failed| {
                     failed.record(&state, flow, &client_id);
                     failed.error
-                })?
-                .user;
+                })?;
+            let user = signed_in.user;
             // An MCP client's code comes only after the person approves it.
             if let Some(resource) = resource {
-                let client = match clients::resolve(&state, &client_id).await {
-                    Ok(Some(client)) => client,
-                    Ok(None) => return Err("access_denied"),
-                    Err(e) => {
-                        warn!(error = %e, "couldn't look up a client");
-                        return Err("temporarily_unavailable");
-                    }
-                };
-                let request = NewConsent {
+                let client = clients::resolve(&state, &client_id).await;
+                let mut request = NewConsent {
                     user,
                     client_id,
-                    client_name: client.name,
+                    client_name: String::new(),
                     redirect_uri,
                     client_state,
                     code_challenge,
                     resource,
                     browser_sha256: [0; 32],
                 };
+                match &client {
+                    Ok(Some(client)) => request.client_name = client.name.clone(),
+                    Ok(None) | Err(ClientError::Refused(_)) => {
+                        if let Err(e) = &client {
+                            warn!(error = %e, "a client is no longer accepted");
+                        }
+                        consent::client_gone(&state, &request, &signed_in.ctx).await;
+                        return Err("access_denied");
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "couldn't look up a client");
+                        return Err("temporarily_unavailable");
+                    }
+                }
                 return consent::open(&state, request).await.map_err(|e| {
                     error!(%user, error = %e, "couldn't keep a consent");
                     "server_error"

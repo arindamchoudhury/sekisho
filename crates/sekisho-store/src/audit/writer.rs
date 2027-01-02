@@ -94,6 +94,8 @@ const BACKOFF_MAX: Duration = Duration::from_secs(5);
 
 enum Message {
     Event(Box<AuditEvent>),
+    /// Under an ID its sender chose.
+    EventAs(Uuid, Box<AuditEvent>),
     Call(Box<ToolCall>),
     /// Write everything held, then answer.
     Flush(oneshot::Sender<()>),
@@ -179,6 +181,14 @@ impl AuditWriter {
     /// dropped and counted in [`lost`](Self::lost).
     pub fn submit(&self, event: AuditEvent) {
         self.send(Message::Event(Box::new(event)));
+    }
+
+    /// [`submit`](Self::submit)s `event` under `id`, which a transaction
+    /// that failed already tried to record it under: if that was saved after
+    /// all and only its answer was lost, this adds no second row. Never
+    /// merged with another.
+    pub fn submit_as(&self, id: Uuid, event: AuditEvent) {
+        self.send(Message::EventAs(id, Box::new(event)));
     }
 
     /// Queues the record of an MCP tool call or an agent call (D365), as
@@ -268,8 +278,12 @@ struct Held {
 
 impl Held {
     fn single(event: AuditEvent) -> Self {
+        Self::single_as(Uuid::now_v7(), event)
+    }
+
+    fn single_as(id: Uuid, event: AuditEvent) -> Self {
         Self {
-            id: Uuid::now_v7(),
+            id,
             count: 1,
             first_seen: event.occurred_at,
             last_seen: event.occurred_at,
@@ -451,6 +465,10 @@ impl Task {
         match message {
             Message::Flush(ack) => self.acks.push(ack),
             Message::Event(event) => self.add(*event),
+            Message::EventAs(id, event) => {
+                let held = Held::single_as(id, *event);
+                self.ready.push(Ready::Event(Box::new(held)));
+            }
             Message::Call(call) => self.ready.push(Ready::Call(Uuid::now_v7(), call)),
         }
     }

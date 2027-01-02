@@ -77,7 +77,8 @@ fn from_row(row: &PgRow) -> Result<Consent> {
     })
 }
 
-/// The record of a consent's answer: approved, or refused for `refused`.
+/// The record of a consent's answer: approved, or refused for `refused`. A
+/// client whose name isn't known has none there.
 pub fn consent_event(
     request: &NewConsent,
     refused: Option<&'static str>,
@@ -96,7 +97,7 @@ pub fn consent_event(
         .with_target(Target {
             kind: "client",
             id: Some(request.client_id.clone()),
-            name: Some(request.client_name.clone()),
+            name: Some(request.client_name.clone()).filter(|name| !name.is_empty()),
         })
         .with_details(json!({
             "registered": about.registered,

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use sekisho_core::audit::{AuditContext, Outcome};
+use sekisho_core::audit::{AuditContext, AuditEvent, Outcome};
 use sekisho_core::keys::{hash_secret, random_secret};
 use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -11,7 +11,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::audit::change::{Who, at};
-use crate::audit::record;
+use crate::audit::{record, record_with_id};
 use crate::users::{User, read_user};
 use crate::{Result, Store, StoreError};
 
@@ -36,18 +36,37 @@ impl fmt::Debug for SetupClaim {
 }
 
 impl SetupClaim {
-    /// Uses the link up, and records that the person's password was set: by
-    /// whoever held the link, which names nobody.
-    pub async fn use_up(mut self, now: OffsetDateTime, ctx: &AuditContext) -> Result<()> {
+    /// The record of the person's password being set: by whoever held the
+    /// link, which names nobody.
+    pub fn password_set(
+        &self,
+        outcome: Outcome,
+        now: OffsetDateTime,
+        ctx: &AuditContext,
+    ) -> AuditEvent {
+        ctx.event("local_account.password_set", outcome, now)
+            .with_target(Who::from(&self.user).target())
+    }
+
+    /// Saves `event` before the password goes to Dex, so that a database that
+    /// fails afterwards has it already. This lets go of the link: claim it
+    /// again before asking Dex. Keeping it and saving on a second connection
+    /// could leave every claim waiting for one.
+    pub async fn announce(mut self, event: &AuditEvent) -> Result<()> {
+        record(&mut self.tx, event).await?;
+        self.tx.commit().await?;
+        Ok(())
+    }
+
+    /// Uses the link up, and saves `event` under `id` with that. After an
+    /// error it isn't known to be saved: the caller has both, to try again.
+    pub async fn use_up(mut self, id: Uuid, event: &AuditEvent) -> Result<()> {
         sqlx::query("update setup_links set used_at = $2 where token_sha256 = $1")
             .bind(&self.token_sha256[..])
-            .bind(now)
+            .bind(event.occurred_at)
             .execute(&mut *self.tx)
             .await?;
-        let event = ctx
-            .event("local_account.password_set", Outcome::Success, now)
-            .with_target(Who::from(&self.user).target());
-        record(&mut self.tx, &event).await?;
+        record_with_id(&mut self.tx, id, event).await?;
         self.tx.commit().await?;
         Ok(())
     }

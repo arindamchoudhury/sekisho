@@ -989,6 +989,33 @@ async fn refusals_past_the_group_cap_are_written_alone() {
     handle.await.unwrap();
 }
 
+/// A transaction can be saved and only its answer lost. Queued again under
+/// the same ID, its record is still one row; one that wasn't saved is added.
+#[tokio::test]
+async fn a_record_queued_under_its_id_is_never_a_second_row() {
+    let (store, _) = common::store().await;
+    let at = now();
+    store.ensure_partitions(at).await.unwrap();
+    let (writer, handle) = AuditWriter::start(store.clone(), 10);
+    let set = |outcome| AuditEvent::new("local_account.password_set", outcome, Actor::system(), at);
+    let (saved, unsaved) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut conn = store.pool().acquire().await.unwrap();
+    audit::record_with_id(&mut conn, saved, &set(Outcome::Success))
+        .await
+        .unwrap();
+    writer.submit_as(saved, set(Outcome::Success));
+    writer.submit_as(unsaved, set(Outcome::Success));
+    writer.flush().await;
+    let ids: Vec<Uuid> = sqlx::query_scalar("select id from audit_events order by id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(ids, [saved, unsaved]);
+    assert_eq!(writer.lost(), 0);
+    drop(writer);
+    handle.await.unwrap();
+}
+
 /// A record written twice under one id is one row: a try that timed out after
 /// the server committed it, then tried again (fix round 1, Important 2).
 #[tokio::test]

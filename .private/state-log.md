@@ -1924,3 +1924,22 @@ No decision changed. Corrected:
   sent (D379); D316's check is the one for instructions, not skills.
 - D312 to D325 are our calls but stood in the owner's list; moved. Wrong
   section numbers of D303, D304, D305 and D392 put right.
+
+## 2027-01-02: sign-in events that left no record (issue #76)
+
+- A password set with a setup link is now two records with one request ID:
+  `unknown`, committed before Dex is asked, then how it ended (D411). The
+  writer takes the second under its own ID when the link's transaction fails.
+- A sign-in for a client gone meanwhile is `account.client_denied` with
+  `not_found`; a device request for a resource is `access.refused` with
+  `invalid_target`, at the start and at the poll.
+- Research (Opus, high): Vault, the Kubernetes API server's `blocking-strict`,
+  NIST SP 800-53 AU-2, AU-3 and AU-5, OWASP's logging cheat sheet, Keycloak,
+  ACH `43a0c79`, Obot `ad06e3400`. Obot records such changes afterwards, best
+  effort; that is the gap this closes.
+- Each gap was confirmed by a failing test first.
+- Three reviewers and a judge: one Important finding upheld. An error from Dex
+  was recorded as `failure`, but Dex v2.46.1 answers the same when its database
+  saved the password and only the answer was lost, so the `unknown` now stands
+  alone there. Also from them: a client whose metadata document is no longer
+  accepted is recorded too, and answered `access_denied`.

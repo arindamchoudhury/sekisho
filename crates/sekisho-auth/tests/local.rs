@@ -334,8 +334,8 @@ async fn a_setup_link_sets_the_password_in_dex_once() {
     );
 }
 
-/// Two submissions of one link at once: the second waits for the first and
-/// finds the link used, so Dex keeps the password of the one told it worked.
+/// Two submissions of one link at once: only one uses it, the other finds it
+/// used, and Dex keeps the password of the one told it worked.
 #[tokio::test]
 async fn one_link_submitted_twice_at_once_sets_one_password() {
     let t = setup().await;
@@ -346,12 +346,27 @@ async fn one_link_submitted_twice_at_once_sets_one_password() {
         tokio::time::sleep(StdDuration::from_millis(100)).await;
         set_password(&t, &link, other, other).await
     });
-    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
-    assert_eq!(second.status, StatusCode::NOT_FOUND, "{}", second.text());
+    let (worked, gone) = (StatusCode::OK, StatusCode::NOT_FOUND);
+    let kept = match (first.status, second.status) {
+        (a, b) if (a, b) == (worked, gone) => PASSWORD,
+        (a, b) if (a, b) == (gone, worked) => other,
+        answers => panic!("{answers:?}"),
+    };
     let entry = t.dex.password("ada@example.com").expect("Dex's entry");
     assert!(
-        bcrypt::verify(PASSWORD, &entry.bcrypt_hash).unwrap(),
+        bcrypt::verify(kept, &entry.bcrypt_hash).unwrap(),
         "Dex holds the password of the submission that was refused"
+    );
+    // The other asked too late to be recorded, or was overtaken.
+    let (used, overtaken): (Vec<_>, Vec<_>) = passwords_set(&t)
+        .await
+        .into_iter()
+        .partition(|outcomes| *outcomes == ["unknown", "success"]);
+    assert_eq!(used.len(), 1);
+    assert!(overtaken.len() <= 1, "{overtaken:?}");
+    assert!(
+        overtaken.iter().all(|set| *set == ["unknown", "failure"]),
+        "{overtaken:?}"
     );
 }
 
@@ -488,48 +503,201 @@ async fn a_password_set_by_someone_who_hangs_up_is_recorded() {
         assert!(Instant::now() < deadline, "the change wasn't finished");
         tokio::time::sleep(StdDuration::from_millis(50)).await;
     }
-    let set = t.events("local_account.password_set").await;
-    assert_eq!(set.len(), 1, "{set:#?}");
-    assert_eq!(set[0].outcome, "success");
+    assert_eq!(passwords_set(&t).await, [["unknown", "success"]]);
     t.dex.stall_after_changes(StdDuration::ZERO);
     let again = set_password(&t, &link, PASSWORD, PASSWORD).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND, "the link is used");
 }
 
-/// Dex may have taken a password it never answered for, so that is recorded,
-/// as unknown. One it was never asked for, or refused, is not.
+/// Dex may have taken a password it never answered for, and one it answered
+/// with an error for: it gives the same error when its database saved the
+/// password and only the answer was lost. So those stay unknown. Only one Dex
+/// was never reached for is recorded as failed.
 #[tokio::test]
 async fn a_password_dex_never_answered_for_is_recorded_as_unknown() {
     let t = setup().await;
     let (ada, link) = invited(&t, "ada@example.com").await;
-    for unmade in [
-        DexError::Unreachable("connection refused".into()),
-        DexError::Unavailable("gRPC ResourceExhausted".into()),
-        DexError::Invalid("gRPC Unknown".into()),
+    for (error, outcomes) in [
+        (
+            DexError::Unreachable("connection refused".into()),
+            &["unknown", "failure"][..],
+        ),
+        (
+            DexError::Unavailable("gRPC ResourceExhausted".into()),
+            &["unknown"],
+        ),
+        (DexError::Invalid("gRPC Unknown".into()), &["unknown"]),
     ] {
-        t.dex.fail_grpc(Some(unmade));
+        t.dex.fail_grpc(Some(error));
         let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
         assert!(reply.status.is_server_error(), "{}", reply.status);
+        assert_eq!(passwords_set(&t).await.last().unwrap(), outcomes);
     }
-    assert!(t.events("local_account.password_set").await.is_empty());
+    let set = t.events("local_account.password_set").await;
+    let reasons: Vec<_> = set.iter().map(|row| row.reason.as_deref()).collect();
+    assert_eq!(reasons, [None, Some("unavailable"), None, None]);
 
     t.dex
         .fail_grpc(Some(DexError::NoAnswer("gRPC call timed out".into())));
     let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     t.dex.fail_grpc(None);
-    // The link still works, and its use is a record of its own.
+    // The link still works, and its use is two records of its own.
     let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
     assert_eq!(reply.status, StatusCode::OK);
-    let set = t.events("local_account.password_set").await;
-    assert_eq!(set.len(), 2, "{set:#?}");
-    assert_eq!((&*set[0].outcome, &*set[1].outcome), ("unknown", "success"));
-    for row in &set {
+    assert_eq!(
+        passwords_set(&t).await[3..],
+        [vec!["unknown"], vec!["unknown", "success"]]
+    );
+    for row in &t.events("local_account.password_set").await {
         assert_eq!(row.actor_kind, "anonymous");
         assert_eq!(row.target_kind.as_deref(), Some("person"));
         assert_eq!(row.target_id, Some(ada.id.to_string()));
         assert_eq!(row.target_name.as_deref(), Some("ada@example.com"));
+        assert!(!row.text.contains(PASSWORD), "{}", row.text);
     }
+    no_link_is_recorded(&t, &link).await;
+}
+
+/// No password goes to Dex before its first record is saved.
+#[tokio::test]
+async fn a_password_whose_record_cannot_be_saved_is_not_set() {
+    let t = setup().await;
+    let (_, link) = invited(&t, "ada@example.com").await;
+    for statement in [
+        "create function refuse() returns trigger language plpgsql as \
+         $$ begin raise exception 'no'; end $$",
+        "create trigger refuse before insert on audit_events for each row \
+         when (new.outcome = 'unknown') execute function refuse()",
+    ] {
+        sqlx::query(statement)
+            .execute(t.store.pool())
+            .await
+            .unwrap();
+    }
+    let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
+    assert!(reply.status.is_server_error(), "{}", reply.status);
+    assert!(t.dex.password("ada@example.com").is_none());
+    // Its answer could have been lost with the record saved, so what is known
+    // is recorded: the password wasn't set.
+    assert_eq!(passwords_set(&t).await, [["failure"]]);
+    let set = t.events("local_account.password_set").await;
+    assert_eq!(set[0].reason.as_deref(), Some("unavailable"));
+
+    sqlx::query("drop trigger refuse on audit_events")
+        .execute(t.store.pool())
+        .await
+        .unwrap();
+    let reply = set_password(&t, &link, PASSWORD, PASSWORD).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+}
+
+/// Waits until Dex holds a password for `email`.
+async fn until_dex_has(t: &T, email: &str) {
+    let waited = async {
+        while t.dex.password(email).is_none() {
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(StdDuration::from_secs(10), waited)
+        .await
+        .expect("Dex got the password");
+}
+
+/// The database can fail once Dex has the password. That it was being set is
+/// recorded before Dex is asked, so it is known whatever the database does
+/// next, and how it ended follows when the database answers again.
+#[tokio::test]
+async fn a_password_set_as_the_database_fails_is_recorded() {
+    let t = setup().await;
+    let (ada, link) = invited(&t, "ada@example.com").await;
+    t.dex.stall_after_changes(StdDuration::from_millis(1500));
+    let (reply, asked) = tokio::join!(set_password(&t, &link, PASSWORD, PASSWORD), async {
+        until_dex_has(&t, "ada@example.com").await;
+        let asked = t.events("local_account.password_set").await;
+        // The link's transaction is lost, as when PostgreSQL restarts.
+        let lost: i64 = sqlx::query_scalar(
+            "select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity \
+             where datname = current_database() and state = 'idle in transaction'",
+        )
+        .fetch_one(t.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(lost, 1, "the link's transaction");
+        asked
+    });
+    assert!(reply.status.is_server_error(), "{}", reply.status);
+    assert_eq!(asked.len(), 1, "before Dex answered: {asked:#?}");
+    assert_eq!(asked[0].outcome, "unknown");
+
+    let set = t.events("local_account.password_set").await;
+    assert_eq!(set.len(), 2, "{set:#?}");
+    assert_eq!((&*set[0].outcome, &*set[1].outcome), ("unknown", "success"));
+    assert!(set[0].request_id.is_some(), "{set:#?}");
+    assert_eq!(set[0].request_id, set[1].request_id, "one submission");
+    for row in &set {
+        assert_eq!(row.actor_kind, "anonymous");
+        assert_eq!(row.target_id, Some(ada.id.to_string()));
+        assert!(!row.text.contains(PASSWORD), "{}", row.text);
+    }
+    no_link_is_recorded(&t, &link).await;
+
+    // The link wasn't used up, so the person can go on with it.
+    t.dex.stall_after_changes(StdDuration::ZERO);
+    let again = set_password(&t, &link, PASSWORD, PASSWORD).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.text());
+}
+
+/// The link is let go once the first record is saved. If it stops working
+/// before it is claimed again, Dex isn't asked, and that is recorded too.
+#[tokio::test]
+async fn a_link_used_by_another_meanwhile_sets_no_password() {
+    let t = setup().await;
+    let (_, link) = invited(&t, "ada@example.com").await;
+    // Holds the link, so that the submission waits for it, and then the
+    // other use of it waits behind the submission.
+    let mut holder = t.store.pool().begin().await.unwrap();
+    sqlx::query("select 1 from setup_links for update")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let (reply, ()) = tokio::join!(set_password(&t, &link, PASSWORD, PASSWORD), async {
+        until_locks_are_waited_on(&t, 1).await;
+        let other = tokio::spawn({
+            let pool = t.store.pool().clone();
+            async move {
+                sqlx::query("update setup_links set used_at = now()")
+                    .execute(&pool)
+                    .await
+            }
+        });
+        until_locks_are_waited_on(&t, 2).await;
+        holder.commit().await.unwrap();
+        other.await.unwrap().unwrap();
+    });
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.text());
+    assert!(t.dex.password("ada@example.com").is_none());
+    assert_eq!(passwords_set(&t).await, [["unknown", "failure"]]);
+    let set = t.events("local_account.password_set").await;
+    assert_eq!(set[1].reason.as_deref(), Some("superseded"));
+}
+
+/// Waits until `n` statements in this test's database wait for a lock.
+async fn until_locks_are_waited_on(t: &T, n: i64) {
+    for _ in 0..1000 {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(t.store.pool())
+        .await
+        .unwrap();
+        if waiting >= n {
+            return;
+        }
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+    }
+    panic!("{n} statements didn't wait for a lock within 10 s");
 }
 
 #[tokio::test]
@@ -815,9 +983,27 @@ async fn admin_link_recovers_a_local_admin() {
     assert!(!t.store.user(&github).await.unwrap().admin);
 }
 
-/// The one record of `event`, which is about `user`.
+/// How each submission of a setup link went, oldest first: the outcomes of
+/// its records, which share a request ID.
+async fn passwords_set(t: &T) -> Vec<Vec<String>> {
+    let mut submissions: Vec<(String, Vec<String>)> = Vec::new();
+    for row in t.events("local_account.password_set").await {
+        let id = row.request_id.expect("a request ID");
+        assert_eq!(id.len(), 32, "{id}");
+        match submissions.iter_mut().find(|(other, _)| *other == id) {
+            Some((_, outcomes)) => outcomes.push(row.outcome),
+            None => submissions.push((id, vec![row.outcome])),
+        }
+    }
+    submissions.into_iter().map(|(_, set)| set).collect()
+}
+
+/// The one successful record of `event`, which is about `user`.
 async fn recorded(t: &T, event: &str, user: Uuid) -> sekisho_testkit::audit::AuditRow {
     let mut rows = t.events(event).await;
+    if event == "local_account.password_set" {
+        rows.retain(|row| row.outcome != "unknown");
+    }
     assert_eq!(rows.len(), 1, "{event}: {rows:#?}");
     let row = rows.remove(0);
     assert_eq!(row.target_kind.as_deref(), Some("person"));
@@ -888,14 +1074,17 @@ async fn a_setup_link_that_makes_an_admin_is_recorded() {
     for row in [&set, &marked] {
         assert_eq!((row.actor_kind.as_str(), row.actor_id), ("anonymous", None));
     }
+    assert_eq!(set.request_id, marked.request_id, "one submission");
     no_link_is_recorded(&t, &link).await;
 
     // An invitation's link sets a password and makes nobody an admin.
     let (ada, link) = invited(&t, "ada@example.com").await;
     set_password(&t, &link, PASSWORD, PASSWORD).await;
     let set = t.events("local_account.password_set").await;
-    assert_eq!(set.len(), 2);
-    assert_eq!(set[1].target_id, Some(ada.id.to_string()));
+    assert_eq!(set.len(), 4);
+    for row in &set[2..] {
+        assert_eq!(row.target_id, Some(ada.id.to_string()));
+    }
     assert_eq!(t.events("user.admin_granted").await.len(), 1);
     no_link_is_recorded(&t, &link).await;
 }

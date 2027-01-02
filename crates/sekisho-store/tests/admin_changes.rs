@@ -918,7 +918,8 @@ async fn a_local_accounts_life_is_recorded() {
     assert_eq!(made.after.as_ref().unwrap()["local"], true);
 
     let claim = w.store.claim_setup_link(&token, t).await.unwrap().unwrap();
-    claim.use_up(t, &nobody()).await.unwrap();
+    let set = claim.password_set(Outcome::Success, t, &nobody());
+    claim.use_up(Uuid::now_v7(), &set).await.unwrap();
     let set = one(&w.store, "local_account.password_set").await;
     acted(&set, "anonymous", None);
     about(&set, "person", kim.id, "kim@example.com");

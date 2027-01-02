@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration as StdDuration;
 
-use sekisho_core::audit::AuditContext;
+use sekisho_core::audit::{AuditContext, Outcome};
 use sekisho_core::keys::hash_secret;
 use sekisho_core::names::{EnvName, ModelName};
 use sekisho_core::secret_box::SecretBox;
@@ -791,10 +791,12 @@ async fn setup_links_work_once_expire_and_replace_older_ones() {
         .unwrap()
         .expect("an unused link");
     assert_eq!((claim.user.id, claim.make_admin), (ada.id, false));
-    claim
-        .use_up(t + Duration::days(2), &AuditContext::system())
-        .await
-        .unwrap();
+    let set = claim.password_set(
+        Outcome::Success,
+        t + Duration::days(2),
+        &AuditContext::system(),
+    );
+    claim.use_up(Uuid::now_v7(), &set).await.unwrap();
     assert!(
         store
             .claim_setup_link(&second, t + Duration::days(2))
@@ -914,14 +916,17 @@ async fn old_sign_in_records_are_purged() {
         )
         .await
         .unwrap();
-    store
+    let claim = store
         .claim_setup_link(&used_link, t - Duration::days(8))
         .await
         .unwrap()
-        .expect("unused")
-        .use_up(t - Duration::days(8), &AuditContext::system())
-        .await
-        .unwrap();
+        .expect("unused");
+    let set = claim.password_set(
+        Outcome::Success,
+        t - Duration::days(8),
+        &AuditContext::system(),
+    );
+    claim.use_up(Uuid::now_v7(), &set).await.unwrap();
 
     // The purge ends no session itself.
     store.purge_sign_in_records(t).await.unwrap();

@@ -502,7 +502,10 @@ pub const ELSEWHERE: &[(&str, Writer)] = &[
         Writer::By("`/oauth/register`, for an MCP client"),
     ),
     ("account.client_approved", Writer::By("the consent page")),
-    ("account.client_denied", Writer::By("the consent page")),
+    (
+        "account.client_denied",
+        Writer::By("the consent page, and a sign-in for a client that is gone"),
+    ),
     (
         "account.connected",
         Writer::By("the return from an MCP server's sign-in"),

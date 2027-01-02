@@ -374,7 +374,8 @@ migrations **(our call** on the libraries).
     who has lost every admin runs `sekisho admin-link --email <address>`
     on the server, which prints a one-time setup link for a local admin
     account. Setup links work once and for 7 days, and are stored hashed.
-    A link is held from check to use, so a second submission waits and
+    A link is held from check to use, let go only for its first record
+    (D411, section 9.11), so a second submission waits and
     finds it used, and disabling an account deletes its unused links; one
     bootstrap token is checked at a time per replica, a wrong one keeps the
     check busy for a second, and a try meanwhile is answered 429 at once
@@ -3407,8 +3408,25 @@ migrations **(our call** on the libraries).
     with its change and says `already_gone`. A person's identity
     provider groups get about 14 KiB in a state, not a list's usual 2 KiB,
     so the group that made someone an admin isn't cut off (same review).
-    One exception to "nothing changed, no record": deleting a local account
-    again is recorded again, so a retry after a database failure is.
+    **A setup link's password is recorded before Dex has it (our call,
+    2027-01-02, D411, issue #76).** Dex is no part of the database's
+    transaction, and a database that failed just after Dex took the password
+    left no record. So one with the outcome `unknown` is committed first, and
+    if it can't be, Dex isn't asked. A second with the same request ID says
+    how it ended: `success` with the link's use, or through the writer if that
+    transaction fails (under the same record ID, so a commit whose answer was
+    lost is no second row), or `failure` where the password is surely not set.
+    Where Dex never answered, or answered with an error, the `unknown` stands
+    alone: Dex v2.46.1 gives the same error for a password its database refused
+    and for one it saved with the answer lost. Lost if the database stays down:
+    only the second. This is how HashiCorp Vault audits a request and its response.
+    The link's row is let go for the first commit and claimed again, since
+    holding it while waiting for a second connection could use up the pool. Not
+    chosen: the writer alone, which loses the record in a crash, and a
+    table of intentions with a sweep, which is more to keep for one event.
+    Two exceptions to "nothing changed, no record": a setup link's password
+    that wasn't set (D411), and deleting a local account again, so that a retry
+    after a database failure is recorded.
     The use of an agent's key, of a delegated token and of an agent is in
     the call records, so its log lines drop to `debug`.
     **Providers, environments, catalogs and settings (our call, 2026-12-26,
@@ -5180,6 +5198,8 @@ real install yet:
 
 **Our calls, open to change:**
 
+- A password set with a setup link is recorded as `unknown` before Dex has it,
+  and then how it ended (2027-01-02; D411, section 9.11, issue #76).
 - An answer that comes whole without its usage is charged for its text too, as
   a stream is, from at most its first 1 MiB (2027-01-02; D410, section 9.6,
   issue #68).
@@ -5556,8 +5576,8 @@ real install yet:
   - the database pool's size is `SEKISHO_DATABASE_MAX_CONNECTIONS`
     (default 20), with 60 s idle-transaction and 30 s lock limits;
   - an admin's suspension holds against the key's owner;
-  - a setup link is held from check to use, and disabling deletes unused
-    links;
+  - a setup link is held from check to use (since D411 let go once, before
+    Dex is asked, and claimed again), and disabling deletes unused links;
   - a reused code ends the session it issued;
   - metadata also at the path-inserted URL of RFC 8414;
   - a bootstrap try while one is checked is answered 429 at once;

@@ -1165,7 +1165,7 @@ actor is who did it: the admin, or `system`. The **target** of
 | `token.delegated_issued` | By the exchange, through the writer | success | Actor the agent on behalf of the person; environment; credential the `jti`; `details`: session, expiry |
 | `account.client_registered` | By `register_oauth_client` | success | Actor `anonymous`; target the client; redirects |
 | `account.client_approved` | By `approve_consent` | success | Target the client, its name and ID; environment; `details`: how it registered, redirect |
-| `account.client_denied` | By `delete_consent`, or the writer when nothing changes | failure: `denied`; `cancelled` (Cancel after approving); `no_access` (the person can't use the environment); `other_browser` and `expired` (actor `anonymous`) | As an approval, where known |
+| `account.client_denied` | By `delete_consent`, or the writer when nothing changes | failure: `denied`; `cancelled` (Cancel after approving); `no_access` (the person can't use the environment); `other_browser` and `expired` (actor `anonymous`); since 2027-01-02 (issue #76) `not_found`, by the callback, for a client gone during the sign-in | As an approval, where known |
 | `account.connected` | By `save_connection` only; a token refresh (`ConnectionLock::replace`, `try_replace`) records nothing | success | Server, its URL, scopes granted; `replaced` when there was one before |
 | `account.connect_refused` | By `connect.rs` and `flow.rs`, through the writer | failure; reasons below | Server and URL, where known |
 | `account.disconnected` | By `retire` and `Store::disconnect` | success; reasons below | Server, its URL, scopes, connection ID |
@@ -1411,7 +1411,7 @@ back.
 | `local_account.created` | `invite`, `admin_link` and `/setup`, when they make the account | |
 | `local_account.password_reset` | `reset` | Beside Task 8's `session.ended` rows |
 | `local_account.deleted` **+** | `delete` | Beside `user.disabled` |
-| `local_account.password_set` **+** | The setup link's use, in `use_up`'s transaction | Actor `anonymous` with the client's address: holding the link proves nothing more |
+| `local_account.password_set` **+** | The setup link's use, in `use_up`'s transaction. Since D411 (2027-01-02) two records with one request ID: `unknown` before Dex is asked, then `success` or `failure`; count `success` | Actor `anonymous` with the client's address: holding the link proves nothing more |
 | `local_account.admin_link_created` **+** | `sekisho admin-link` | Actor `system`; never the link |
 | `key.created` | `create_key*` | `details.personal_connections` (D249), the limits in `after` |
 | `key.suspended` **+**, `key.resumed` **+** | `suspend` | `details.by_admin` |

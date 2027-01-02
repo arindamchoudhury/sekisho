@@ -755,3 +755,35 @@ async fn a_device_sign_in_is_one_success() {
     );
     assert_hidden(&t, &[&s.device_code, &s.user_code, &tokens.refresh]).await;
 }
+
+/// A device's tokens are for no one resource: asking for one is refused, at
+/// the start and at the poll, and each is recorded without what was asked.
+#[tokio::test]
+async fn a_device_sign_in_for_a_resource_is_recorded() {
+    let t = setup().await;
+    let s = start(&t).await;
+    t.sign_in_rows().await;
+    let resource = "https://elsewhere.example.com/zq4713";
+    let starting = [("client_id", CLI), ("resource", resource)];
+    let polling = [
+        ("grant_type", DEVICE_GRANT),
+        ("client_id", CLI),
+        ("device_code", &s.device_code),
+        ("resource", resource),
+    ];
+    for (path, form) in [
+        ("/oauth/device_authorization", &starting[..]),
+        ("/oauth/token", &polling[..]),
+    ] {
+        let reply = t.post_form(path, form).await;
+        assert_eq!(error(&reply), oauth(400, "invalid_target"), "{path}");
+        let rows = t.fresh("access.refused").await;
+        assert_eq!(rows.len(), 1, "{path}: {rows:#?}");
+        let row = &rows[0];
+        assert_eq!(row.reason.as_deref(), Some("invalid_target"));
+        assert_eq!(row.route.as_deref(), Some("oauth"));
+        assert_eq!((row.actor_kind.as_str(), row.actor_id), ("anonymous", None));
+        assert_eq!(row.target_id, None);
+    }
+    assert_hidden(&t, &[&s.device_code, &s.user_code, "zq4713"]).await;
+}

@@ -130,6 +130,9 @@ pub(crate) async fn device_authorization(
     }
     // Only the CLI has this flow, and its tokens are for no one resource.
     if !same_resource(&params, None) {
+        refusals
+            .record(ACCESS_REFUSED, "invalid_target", None, None)
+            .await;
         return invalid_target();
     }
     let started = match state.store.create_device(&client.id, state.now()).await {
@@ -451,6 +454,9 @@ pub(crate) async fn redeem(
         return invalid_request("device_code is missing");
     };
     if !same_resource(params, None) {
+        refusals
+            .record(ACCESS_REFUSED, "invalid_target", None, None)
+            .await;
         return invalid_target();
     }
     let now = state.now();

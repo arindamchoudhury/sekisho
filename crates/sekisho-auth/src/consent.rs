@@ -158,6 +158,14 @@ impl Open {
     }
 }
 
+/// Records that the client a person signed in for is gone, so there is nobody
+/// to approve. `ctx` is the visit as that person's.
+pub(crate) async fn client_gone(state: &AuthState, request: &NewConsent, ctx: &AuditContext) {
+    let about = about_consent(state, request).await;
+    let event = consent_event(request, Some("not_found"), state.now(), &about, ctx);
+    consent_refused(state, event);
+}
+
 /// What a record says of a consent besides the request itself. An environment
 /// that can't be read is left out.
 async fn about_consent(state: &AuthState, request: &NewConsent) -> ConsentAbout {

@@ -924,6 +924,93 @@ async fn deny_cancel_and_leave_differ() {
     assert!(t.fresh("account.client_denied").await.is_empty());
 }
 
+/// A client deleted while its person was at Dex: the person signed in, and
+/// what ended the sign-in is recorded.
+#[tokio::test]
+async fn a_sign_in_for_a_client_that_is_gone_is_recorded() {
+    let (t, user) = world().await;
+    let registered = t
+        .store
+        .register_oauth_client(
+            "Editor",
+            &[CALLBACK.to_owned()],
+            t.now(),
+            &AuditContext::system(),
+        )
+        .await
+        .unwrap();
+    let dev = resource("dev");
+    let ask = Ask {
+        client: &registered,
+        redirect: CALLBACK,
+        resources: &[&dev],
+    };
+    let (_, challenge) = pkce();
+    let to_dex = authorize(&t, &ask, &challenge).await;
+    assert_eq!(to_dex.status, StatusCode::FOUND);
+    sqlx::query("delete from oauth_clients where id = $1")
+        .bind(&registered)
+        .execute(t.store.pool())
+        .await
+        .unwrap();
+    let back = t
+        .back_from_dex(&to_dex.location(), ada(), &to_dex.cookies())
+        .await;
+    assert_eq!(query(&back.location())["error"], "access_denied");
+
+    let row = only(&t, "account.client_denied").await;
+    assert_eq!(row.outcome, "failure");
+    assert_eq!(row.reason.as_deref(), Some("not_found"));
+    assert_eq!(row.route.as_deref(), Some("oauth"));
+    assert_eq!(row.actor_id, Some(user));
+    assert_eq!(row.actor_name.as_deref(), Some("ada@example.com"));
+    assert_eq!(row.target_kind.as_deref(), Some("client"));
+    assert_eq!(row.target_id.as_deref(), Some(registered.as_str()));
+    assert_eq!(row.target_name, None, "its name went with it");
+    assert_eq!(row.environment_name.as_deref(), Some("dev"));
+    assert_eq!(
+        details(&row),
+        json!({"registered": "registered", "redirect_uri": CALLBACK})
+    );
+    assert_hidden(&t, &[&to_dex.cookies(), &challenge]).await;
+}
+
+/// The same for a client known by its metadata document, whose host an admin
+/// stopped allowing meanwhile.
+#[tokio::test]
+async fn a_sign_in_for_a_document_no_longer_allowed_is_recorded() {
+    let (mut t, user) = world().await;
+    t.state.mcp = Arc::new(McpSignIn::new(Vec::new(), true));
+    t.app = sekisho_auth::router(t.state.clone());
+    let client = document(json!([CALLBACK])).await;
+    let dev = resource("dev");
+    let ask = Ask {
+        client: &client,
+        redirect: CALLBACK,
+        resources: &[&dev],
+    };
+    let to_dex = authorize(&t, &ask, &pkce().1).await;
+    assert_eq!(to_dex.status, StatusCode::FOUND);
+    let settings = McpSettings {
+        allowed_redirect_hosts: Vec::new(),
+        metadata_document_hosts: Some(vec!["ide.example.com".to_owned()]),
+        dynamic_registration: true,
+    };
+    t.store
+        .set_mcp_settings(&settings, t.now(), &AuditContext::system())
+        .await
+        .unwrap();
+    let back = t
+        .back_from_dex(&to_dex.location(), ada(), &to_dex.cookies())
+        .await;
+    assert_eq!(query(&back.location())["error"], "access_denied");
+    let row = only(&t, "account.client_denied").await;
+    assert_eq!(row.reason.as_deref(), Some("not_found"));
+    assert_eq!(row.actor_id, Some(user));
+    assert_eq!(row.target_id.as_deref(), Some(client.as_str()));
+    assert_eq!(details(&row)["registered"], "metadata_document");
+}
+
 /// Approving says how the client registered, for each way there is.
 #[tokio::test]
 async fn an_approval_says_how_the_client_registered() {

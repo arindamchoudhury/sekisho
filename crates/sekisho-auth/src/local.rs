@@ -14,7 +14,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use sekisho_core::audit::{AuditContext, Outcome, Target};
+use sekisho_core::audit::{AuditContext, Outcome};
 use sekisho_core::keys::verify_secret;
 use sekisho_store::{AdminVia, SetupClaim, Store, StoreError, User};
 use time::OffsetDateTime;
@@ -396,8 +396,8 @@ pub(crate) async fn link_page(
 }
 
 /// `POST /setup/{token}`: the password to Dex, then the link used up. The
-/// link is held from the start, so a second submission waits and finds it
-/// used; a failure leaves it as it was.
+/// link is held while Dex is asked, so of two submissions at once one waits
+/// and finds it used; a failure leaves it as it was.
 pub(crate) async fn set_link_password(
     State(state): State<AuthState>,
     Path(token): Path<String>,
@@ -434,8 +434,9 @@ pub(crate) async fn set_link_password(
     // Whoever holds the link, not the account's person: holding it proves
     // nothing more.
     let ctx = visitor(&state, &headers, &extensions);
-    match use_link(&state, claim, password.to_owned(), ctx).await {
-        Ok(()) => {}
+    match use_link(&state, claim, token.clone(), password.to_owned(), ctx).await {
+        Ok(true) => {}
+        Ok(false) => return link_gone(),
         Err(LocalError::Dex(e)) => {
             let (status, message) = dex_failed(&e);
             return link_form(&state, &token, &user, status, Some(message));
@@ -455,38 +456,73 @@ pub(crate) async fn set_link_password(
 }
 
 /// The password to Dex, then the link used up and, if it makes one, the
-/// admin marked. If Dex may have taken a password it never answered for, that
-/// is recorded, as unknown, and the link still works.
+/// admin marked. `false` if the link stopped working before Dex was asked.
+///
+/// Dex has no part in Sekisho's transactions, so this leaves two records with
+/// one request ID. The first is saved before Dex is asked, or Dex isn't
+/// asked, and its outcome is unknown; the second says how it ended. If the
+/// database fails once Dex has the password, the second waits in the queue,
+/// and the first is there even if that is lost. Where Dex never answered, or
+/// answered with an error, the first is all there is to say. Until the link is
+/// used up it still works.
 async fn use_link(
     state: &AuthState,
     claim: SetupClaim,
+    token: String,
     password: String,
-    ctx: AuditContext,
-) -> Result<(), LocalError> {
+    mut ctx: AuditContext,
+) -> Result<bool, LocalError> {
     let state = state.clone();
+    ctx.request_id = Some(Uuid::new_v4().simple().to_string());
     on_task(async move {
+        let asking = claim.password_set(Outcome::Unknown, state.now(), &ctx);
+        let not_set = |reason| {
+            let mut event = asking.clone().with_reason(reason);
+            event.outcome = Outcome::Failure;
+            event.occurred_at = state.now();
+            state.audit.submit(event);
+        };
+        // Dex wasn't asked, whether or not the first was saved after all.
+        if let Err(e) = claim.announce(&asking).await {
+            not_set("unavailable");
+            return Err(e.into());
+        }
+        let claim = match state.store.claim_setup_link(&token, state.now()).await {
+            Ok(Some(claim)) => claim,
+            Ok(None) => {
+                not_set("superseded");
+                return Ok(false);
+            }
+            Err(e) => {
+                not_set("unavailable");
+                return Err(e.into());
+            }
+        };
         let (user, make_admin) = (claim.user.clone(), claim.make_admin);
         if let Err(e) = put_password(&state, &user, &password).await {
-            if matches!(e, DexError::NoAnswer(_)) {
-                let event = ctx
-                    .event("local_account.password_set", Outcome::Unknown, state.now())
-                    .with_target(Target {
-                        kind: "person",
-                        id: Some(user.id.to_string()),
-                        name: Some(user.email),
-                    });
-                state.audit.submit(event);
+            // Only then is it sure that Dex has the old password: it answers
+            // with the same error when its database failed before saving the
+            // new one and when only the answer was lost.
+            if matches!(e, DexError::Unreachable(_)) {
+                not_set("unavailable");
             }
             return Err(e.into());
         }
-        claim.use_up(state.now(), &ctx).await?;
+        let (id, set) = (
+            Uuid::now_v7(),
+            claim.password_set(Outcome::Success, state.now(), &ctx),
+        );
+        if let Err(e) = claim.use_up(id, &set).await {
+            state.audit.submit_as(id, set);
+            return Err(e.into());
+        }
         if make_admin {
             state
                 .store
                 .set_admin(&user.id, true, AdminVia::SetupLink, &ctx)
                 .await?;
         }
-        Ok(())
+        Ok(true)
     })
     .await
 }

@@ -26,7 +26,7 @@ whole month.
 | Event | Recorded when | `reason` |
 |---|---|---|
 | `auth.refused` | A credential doesn't authenticate, or a model, MCP or agent request has none. Also an A2A request that spells a JSON key in another way (`respelled_key`) | `no_credential`, `malformed_credential`, `unknown_key`, `revoked`, `expired`, `suspended`, `invalid`, `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `invalid_client`, `invalid_grant`, `respelled_key`, `unavailable` |
-| `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `tool_not_granted`, `model_not_found`, `model_not_allowed`, `api_not_served`, `respelled_key`, `second_model_not_allowed`, `second_model_hidden`, `unreadable_fields`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
+| `access.refused` | A caller whose credential passed is refused; also a request refused for what it is or asks for, whoever sends it (`bad_origin`, `not_found`, `invalid_target`, `unauthorized_client`) | `wrong_environment`, `no_access`, `delegation_refused`, `not_admin`, `forbidden`, `bad_origin`, `not_found`, `server_quarantined`, `tool_not_granted`, `model_not_found`, `model_not_allowed`, `api_not_served`, `respelled_key`, `second_model_not_allowed`, `second_model_hidden`, `unreadable_fields`, `budget_exhausted`, `key_limits`, `limits_too_large`, `agent_tools_too_many`, `wrong_person`, `invalid_target`, `unauthorized_client`, `not_json`, `batch`, `duplicate_key`, `method_not_allowed`, `push_notifications`, `list_tasks`, `too_large`, `invalid_request`, `unavailable` |
 | `token.refresh_refused` | A refresh token is refused | `session_expired`, `session_ended`, `refresh_reused`, `invalid_grant`, `invalid_target`, `idp_refused`, `user_disabled`, `no_access`, `unavailable` |
 | `token.exchange_refused` | An exchange for a token [for an MCP endpoint](people-and-sign-in.md#a-token-for-one-mcp-endpoint) or [for an agent](people-and-sign-in.md#a-token-for-an-agent) is refused | `invalid_token`, `token_expired`, `session_ended`, `user_disabled`, `no_access`, `delegation_refused`, `invalid_target` |
 | `mcp.scope_beyond_cap` | A call to an MCP server needs more than its [scope cap](mcp.md#scope-caps) allows | `scope_beyond_cap` |
@@ -86,7 +86,7 @@ These are recorded whether they succeed or fail.
 | `token.delegated_issued` | A person gets a [token for an agent](people-and-sign-in.md#a-token-for-an-agent). It holds the token's `jti`, the session, the environment and when the token ends | |
 | `account.client_registered` | An MCP client registers itself. It holds the name it gave and its redirect URLs | |
 | `account.client_approved` | A person approves an MCP client for an environment. It holds how the client is known to Sekisho (`cli`, `tool`, `metadata_document` or `registered`) and where it is sent back to | |
-| `account.client_denied` | An MCP client isn't approved. It holds the same, where it is known | `denied`, `cancelled`, `no_access`, `other_browser`, `expired` |
+| `account.client_denied` | An MCP client isn't approved. It holds the same, where it is known | `denied`, `cancelled`, `no_access`, `other_browser`, `expired`, `not_found` |
 | `account.connected` | A person connects their account at an [MCP server](mcp.md). It holds the server, its URL, the scopes granted and whether it replaced a connection | |
 | `account.connect_refused` | A person can't connect one. It holds the server and its URL, where they are known | `not_found`, `not_needed`, `expired`, `other_browser`, `wrong_person`, `scope_beyond_cap`, `no_oauth_client`, `server_failed`, `wrong_issuer`, `server_refused`, `superseded` |
 | `account.disconnected` | A connected account is removed. It holds the server, its URL, the scopes and the connection's ID | `by_person`, `disabled`, `offboarded`, `idp_refused`, `connector_deleted`, `source_removed`, `client_removed`, `cap_changed`, `server_moved`, `no_environment` |
@@ -114,6 +114,12 @@ Why a sign-in failed (`auth.failed`):
 - `denied`: the person chose *Deny* for a device. Nobody is signed in on that
   page, so the record names nobody.
 - `unavailable`: Dex couldn't be reached, or failed.
+
+Why an MCP client isn't approved (`account.client_denied`), where the word
+doesn't say it: `not_found` is a client that was deleted, or whose [metadata
+document](mcp.md#a-client-id-metadata-document) Sekisho stopped accepting, while its
+person was signing in. The record names the person, and the client by its ID
+alone.
 
 Why a session ended (`session.ended`):
 
@@ -171,7 +177,7 @@ it or a catalog sync.
 | `group.members_changed` | Someone joins or leaves a group; one record per person. Deleting a group records each member it had | The group, and `joined` or `left` |
 | `local_account.created` | A local account is made: by an admin, by `sekisho admin-link` or as the first admin | |
 | `local_account.password_reset` | An admin resets a password | When the new link expires |
-| `local_account.password_set` | A setup link is used to set a password. The actor is `anonymous`: whoever has the link can use it | |
+| `local_account.password_set` | A setup link is used to set a password. The actor is `anonymous`: whoever has the link can use it. [Two records](#when-records-are-lost), the second with the reason `unavailable` or `superseded` if the password wasn't set | |
 | `local_account.admin_link_created` | `sekisho admin-link` makes a link | When the link expires |
 | `local_account.deleted` | An admin deletes a local account's password. `user.disabled` is there too, unless the person was disabled already | |
 | `key.created`, `key.suspended`, `key.resumed`, `key.revoked` | A person's [key](environments-and-keys.md) changes. Offboarding records each key it revokes, with the reason `offboarded`, and Sekisho itself each one it revokes after [7 days without access](environments-and-keys.md#keys-without-access), with the reason `no_access` | The key's ID and name; whether it may use personal connections; for a suspension, whether an admin made it |
@@ -239,7 +245,8 @@ longer known. That record is written with the change, not through the queue.
 revoking a revoked key, adding someone to a group they are in, giving a level
 that is already held, asking for a tool again, or saving the same description,
 environment, source or settings.
-Nor is a change that is refused or that fails. (Deleting or resetting a local
+Nor is a change that is refused or that fails, except [a password set with a
+setup link](#when-records-are-lost). (Deleting or resetting a local
 account is recorded each time, and so is
 [a secret that is given again](#providers-environments-catalogs-and-settings).)
 
@@ -313,8 +320,8 @@ This is for the events above. Model, MCP and agent calls have records of their
 own, described below.
 
 - When it happened, the event, the reason, and the outcome (`failure` for a
-  refusal, `unknown` for a change Dex [never answered
-  for](#when-records-are-lost)).
+  refusal, `unknown` for a change that Dex [may have
+  made](#when-records-are-lost)).
 - Who: a person or an agent, with their ID and their name or email as they
   were, and who was behind an agent (the person acting as it, or its key's
   creator). An [audit key](#audit-keys) acts for nobody: the record has its
@@ -332,7 +339,9 @@ own, described below.
   the request was let through (a cut stream, for one), has no client address.
 - The request ID, where the request has one: a model request that the gateway
   had already given one, and a request to the MCP endpoint or a call to an
-  agent that was let through at first and refused later.
+  agent that was let through at first and refused later. Of the
+  [changes](#changes), a password set with a setup link has one, and so does
+  the `user.admin_granted` of a link that makes an admin.
 - The route: `model`, `mcp`, `a2a`, `a2a_card` (an agent's card), `api`,
   `oauth` or `internal`.
 - For `budget_exhausted`, the budget's name.
@@ -416,13 +425,36 @@ Connectors and local accounts' passwords are kept by Dex, which has no part in
 that. Sekisho finishes the change and its record even if whoever asked for it
 hangs up (only `/setup`, for the first admin, can stop halfway, and is then
 done again). If Dex may have made the change but never answered, the caller gets a
-503 and the record of a connector's change, or of a password set with a setup
-link, has the outcome `unknown`: its `after` is then what was asked for. After
-an `unknown` deletion of a connector nobody's sessions are ended, since it may
+503 and the record of a connector's change has the outcome `unknown`: its
+`after` is then what was asked for. After an `unknown` deletion of a connector nobody's sessions are ended, since it may
 still be there. Delete it again: that ends them, also when Dex no longer has
 the connector. An admin's reset or deletion of a password that Dex didn't
-answer for has no record until it is tried again and works. What Dex refused,
-or was never reached for, changed nothing and has no record.
+answer for has no record until it is tried again and works. Except for a setup
+link's password, what Dex refused, or was never reached for, changed nothing and
+has no record.
+
+A password set with a setup link leaves two `local_account.password_set`
+records with the same request ID:
+
+1. Before Dex is asked, one with the outcome `unknown`. If it can't be saved,
+   Dex isn't asked and the password stays as it was.
+2. How it ended, where Sekisho knows: `success`, or `failure` if the password
+   is surely not set. Its reason is `unavailable` when Dex couldn't be reached,
+   or the database failed before Dex was asked, and `superseded` when the link
+   was used, replaced or ended in the meantime. If the database failed before
+   Dex was asked, this can be the only record.
+
+An `unknown` record with no second one means that the password may have been
+set: Dex never answered or answered with an error, Sekisho stopped halfway, or
+the second record was lost. Dex's error is the same whether or not its database
+saved the password. To count the passwords that were set, count the `success`
+records.
+
+If the database fails once Dex has the password, the second record waits in the
+queue, and is dropped and counted like any other if the database stays away for
+longer than the retries. The first was saved before, and stays. The link then
+still works, unless the database had marked it as used and only its answer was
+lost.
 
 MCP and agent calls go through the same queue. An MCP call is recorded when it
 ends, so a replica that is killed in the middle of one leaves no record of it;
@@ -948,6 +980,9 @@ The reason is kept in the audit: put no personal data in it.
 - Requests to the sign-in, consent and connect pages that are malformed, such
   as an answer without a `state` or a form without its token, and what fails
   there because Sekisho's own database does.
+- A sign-in whose `resource` is refused before the person is sent to Dex, and
+  one that ends because the client's metadata document can't be fetched just
+  then.
 - MCP clients whose registration is refused, for what they sent or because
   there were too many.
 - Requests past a [limit on sign-in
