@@ -20,7 +20,8 @@
 > by its effect, and lists what it rejected and why. A finding needs a file
 > and line or a failing case. The builder fixes what the judge upheld, and
 > the judge checks the fixes. Reviewers and judge only read; the
-> orchestrator runs the tests in WSL2. Tasks 1-9 had one reviewer.
+> orchestrator runs the tests (Global Constraints say where). Tasks 1-9
+> had one reviewer.
 
 **Goal:** Sekisho records what happened (model, MCP and agent calls,
 every refusal, sign-in and account events, admin changes) in its own

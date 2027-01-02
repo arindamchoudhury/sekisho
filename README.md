@@ -266,7 +266,7 @@ and what they carried.
   person ends their sessions, revokes their keys and hands what they own to a
   new owner, in one step.
 - **Audit** of model calls, MCP tool calls, calls to agents, access decisions
-  and admin changes, with filters and CSV or JSON export. Auditors read all of
+  and admin changes, with filters and NDJSON or CSV export. Auditors read all of
   it and change nothing, and a SIEM pulls it with a key of its own that opens
   nothing else. It also records
   account events: approving an MCP client, connecting or disconnecting an
@@ -287,7 +287,7 @@ claude
 
 | Command | What it does |
 |---|---|
-| `sekisho login [url]` | Sign in through a browser, or with `--no-browser` on a headless machine |
+| `sekisho login [url]` | Sign in through a browser, or with `--device` on a machine without one |
 | `sekisho env list` | List the environments you can use |
 | `sekisho use <env>` | Install an environment (`--target` picks the coding tool, `--global` installs for your user) |
 | `sekisho status` | Show what's installed and whether it's current, your spend, and config Sekisho didn't install |

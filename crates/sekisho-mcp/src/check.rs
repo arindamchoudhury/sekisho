@@ -106,7 +106,8 @@ pub fn acceptable(target: &str, text: &str) -> String {
         return String::new();
     }
     // Instructions are always in the model's context, so the strict check
-    // that refuses zero-width characters anywhere applies, as to a skill's.
+    // that refuses zero-width characters anywhere applies, as to an
+    // instruction's (D221).
     if !unicode::scan(text).critical.is_empty() || unicode::invisible(text).is_some() {
         warn!(
             server = target,

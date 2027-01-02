@@ -163,7 +163,7 @@ were made before this decision and stay as a record.
 | A webhook that lets other security tools suspend a key, user or entry | Release 2 |
 | Detecting changed tool definitions on remote MCP servers ("rug pulls"); rules that depend on earlier actions in a session | Release 3 |
 | Adoption analytics, tamper-evident audit, and a mapping to the OWASP agentic Top 10, ISO 42001 and NIST | Release 3 |
-| Usage per catalog entry, and access nobody uses; a dated inventory export on a schedule, as audit evidence; streaming audit events to a SIEM (OTLP, syslog) | Release 3, with adoption analytics, the compliance mapping and full audit **(decided, 2026-11-10)**. Release 1 exports audit as CSV or JSON on demand |
+| Usage per catalog entry, and access nobody uses; a dated inventory export on a schedule, as audit evidence; streaming audit events to a SIEM (OTLP, syslog) | Release 3, with adoption analytics, the compliance mapping and full audit **(decided, 2026-11-10)**. Release 1 exports audit as NDJSON or CSV on demand |
 | Data keys wrapped by AWS KMS, Azure Key Vault or Google Cloud KMS | Release 2 **(decided, 2026-11-15)**. Release 1 already seals with data keys that name themselves and can be rotated (section 10) |
 | A trusted chat bridge (a Slack or Google Chat bot) acting for the person writing to it, as the Agentic Identity Broker allows | Release 3, with consent flows **(decided, 2026-11-15)**: the bridge, identified by release 2's workload identity, exchanges its token and the person's identity for a session for that person (RFC 8693 `actor_token`), only after the person consented to that bridge and where an admin's rule allows it; charges and audit name both |
 | A chat interface | Not built, in any release **(decided, 2026-12-26, D380)**: people use a chat app of their choice. Release 1 has an optional Chat link in the web UI (section 9.12) and a tested guide for connecting one chat app with an environment key, which everyone using that app shares. Release 3 lets a web chat app act for each signed-in person, built with the trusted chat bridge above |
@@ -205,7 +205,7 @@ flowchart TB
         CTRL["Gateway controller<br/>(writes agentgateway config)"]
         HOOKS["Gateway hooks<br/>ext_authz · ext_proc · rate limit · token exchange"]
         CAT["Catalog sync"]
-        AUD["Audit receiver (OTLP)"]
+        TRC["Trace receiver (OTLP, optional)"]
     end
     AGW["agentgateway (patched fork, D310)"]
     PG[("PostgreSQL")]
@@ -220,11 +220,11 @@ flowchart TB
     DEX --> IDP
     AG -- "models, MCP, A2A" --> AGW
     AGW -- "hooks (gRPC/HTTP)" --> HOOKS
-    AGW -- "OTLP traces" --> AUD
+    AGW -- "OTLP traces" --> TRC
     CTRL -- "config, via gateway agent" --> AGW
     AGW --> UP
     CAT --> GIT
-    API & AUTH & CTRL & HOOKS & CAT & AUD --- PG
+    API & AUTH & CTRL & HOOKS & CAT & TRC --- PG
 ```
 
 **Components:**
@@ -239,11 +239,13 @@ flowchart TB
   - **Gateway controller:** turns environments into agentgateway
     configuration.
   - **Gateway hooks:** the external services agentgateway calls during
-    requests.
+    requests. They also write the audit's records of those requests (D355,
+    section 9.11).
   - **Catalog sync:** reads catalogs from Git.
   - **A2A tools:** an MCP server, included in each environment's MCP
     endpoint, that relays each call to its A2A agent over A2A (section 9.8).
-  - **Audit receiver:** takes OpenTelemetry data from agentgateway.
+  - **Trace receiver:** takes agentgateway's OpenTelemetry traces, which
+    only add detail to the audit; off unless configured (D349, D355).
 - **sekisho CLI.** Part of the one `sekisho` binary. It signs the developer in, installs
   environments into coding tools, and acts as the coding tools' credential
   helper.
@@ -308,7 +310,7 @@ migrations **(our call** on the libraries).
 |---|---|
 | **User** | A person, identified by the subject and email Dex reports (a local account or an external identity) |
 | **Group** | A value of the groups claim Dex reports at each sign-in, or a Sekisho group, which local accounts and any other user can be added to (section 9.1) |
-| **Role** | `admin` or `user` in release 1. Admins are named by group in server config, or marked in the UI |
+| **Role** | `admin`, `auditor` (reads the whole audit, and no admin route; D382) or neither in release 1. Admins and auditors are named by group in server config, or marked by an admin |
 | **Provider** | A model provider (Anthropic, OpenAI, Bedrock, Azure, Gemini, or a custom OpenAI-compatible endpoint, set up by hand or from a host preset such as Scaleway or Together) with its key, held encrypted by Sekisho |
 | **Model** | A provider model exposed through Sekisho, with prices (USD per million input and output tokens) |
 | **Catalog source** | A Git repository Sekisho reads catalog entries from, pinned to a commit |
@@ -321,7 +323,7 @@ migrations **(our call** on the libraries).
 | **Environment key** | A long-lived API key owned by a user or an agent and scoped to one environment, or to part of it, for CI and automation |
 | **Budget** | A spending limit over a window, in the install's display currency, on a person (per environment or across all), an agent (likewise), an environment (pooled) or a key |
 | **MCP connection** | A user's stored OAuth credentials for one remote MCP server |
-| **Audit event** | A record of a model call, MCP call, access decision or admin change |
+| **Audit event** | A record of a model call, MCP call, call to an agent, access decision, account event (D274) or admin change |
 
 ## 9. Functional requirements
 
@@ -432,7 +434,7 @@ migrations **(our call** on the libraries).
 - Sekisho is an **OAuth 2.1 authorisation server** for its own clients (UI, CLI,
   MCP clients) and signs its own tokens; Dex sits only behind it.
 - Grants: authorisation code with PKCE for the UI and CLI, the RFC 8628 device
-  grant for headless machines (`sekisho login --no-browser`), and refresh
+  grant for headless machines (`sekisho login --device`), and refresh
   tokens. Each refresh is re-checked with Dex, and through it with the external
   identity provider; if either refuses, all the user's sessions end (Dex
   v2.46.1 can't pass on the identity provider's refusal; see "What Dex
@@ -838,13 +840,13 @@ migrations **(our call** on the libraries).
   input price and write it at 1.25 times; OpenAI-format models read at 0.5
   times and write at the input price; Gemini-format models read at 0.25
   times and write at the input price **(our call)**. Gemini 4 models read
-  at 0.05 times and write at 1.25 times, from plan 6 **(decided,
+  at 0.05 times and write at 1.25 times, from plan 6b **(decided,
   2026-12-12, D328)**: Google's AI Studio changelog of 2026-12-11 gives
   those rates from 2027-01-12 (0.05 already today), so 0.25 overcharges
   their reads five times. Gemini 4 means a model ID starting with
   `gemini-4`; older Gemini models keep 0.25 and 1 **(our call)**. A
   project that opts out of the new write rate sets the model's cache write
-  price by hand; the docs say so **(our call)**. Plan 6 also checks how
+  price by hand; the docs say so **(our call)**. Plan 6b also checks how
   Gemini's usage reports cache writes once they're billed: agentgateway
   v1.8.1 reads only `cachedContentTokenCount`, so written tokens are
   charged as plain input until the fork or upstream reads a write count
@@ -867,7 +869,7 @@ migrations **(our call** on the libraries).
   its own copy of agentgateway's catalog, updated whenever the agentgateway
   pin moves **(our call)**.
 - **Long-context and service-tier rates (decided, 2026-12-03, D285; plan
-  6).** Many providers charge more for a request whose context passes a
+  6b).** Many providers charge more for a request whose context passes a
   threshold, or that runs in a faster service tier. agentgateway v1.8.0's
   catalog gives 132 models context tiers (`contextOver`): Claude Haiku 5.5
   costs five times its base rates over 100,000 tokens, GPT-5.5 twice its
@@ -1001,9 +1003,9 @@ migrations **(our call** on the libraries).
   - **Retired models (our call, 2026-11-13).** Hosts retire open-weight
     models often. Sekisho shows a model that agentgateway's catalog marks
     `deprecated`, and warns on every environment that still uses one (plan
-    6, shown in plan 7's screens).
+    6b, shown in plan 7's screens).
 - **Hosts that refuse `stream_options` (decided, 2026-12-06, D298; plan
-  6).** agentgateway adds `stream_options.include_usage` to every Chat
+  6b).** agentgateway adds `stream_options.include_usage` to every Chat
   Completions stream so the provider reports usage. Hosts that validate
   strictly refuse the field with a 422 (`extra_forbidden`): Mistral
   models deployed serverless on Microsoft Foundry are reported to, at
@@ -1011,8 +1013,8 @@ migrations **(our call** on the libraries).
   uses. Every streamed request to such a model would fail. A model can be set to
   leave the field out, per model since one Foundry resource serves
   models that accept it (GPT) beside ones that refuse it. Chosen over
-  documenting the limit only or waiting for a report; an agentgateway
-  issue asks for a supported way. Research:
+  documenting the limit only or waiting for a report. No agentgateway
+  issue asks for a supported way (D379). Research:
   `.private/research/hacker-news-2026-12.md`, section 5.
   - **How (our call, 2026-12-06, D299).** A model's
     `send_stream_options` is `true` by default; `false` is accepted only
@@ -1615,7 +1617,7 @@ migrations **(our call** on the libraries).
   shown: in the UI, in `sekisho status`, in budget refusals and in alert
   webhooks. Updating the rate keeps each budget's amount in the display
   currency and moves its USD equivalent. Changing the display currency
-  itself, and rounding, are settled in plan 6 **(our call)**. Fetching rates
+  itself, and rounding, are settled by D368, below. Fetching rates
   automatically, as an opt-in daily update, comes after release 1
   (section 5). **Settled while writing plan 6 (our call, 2026-12-21,
   D368; plan 6b builds it):** one exact stored rate "1 USD = r", with no
@@ -1658,7 +1660,7 @@ migrations **(our call** on the libraries).
   reports each request's model and token counts as well as its catalog cost.
   - A request whose model has an admin price is priced by Sekisho from the
     token counts the provider reported, with the admin's four prices and,
-    from plan 6, their long-context and service-tier rates (section 9.3,
+    from plan 6b, their long-context and service-tier rates (section 9.3,
     D285).
   - A request whose model has none is charged agentgateway's catalog cost,
     which also covers the catalog's special pricing (long-context premiums,
@@ -1677,7 +1679,7 @@ migrations **(our call** on the libraries).
     prompt reaches, and the service tier the provider reported, if any
     (section 9.3, D285); plan 1c's copy kept only the base rates, so
     estimates for long requests ran low **(our call, 2026-12-03, D286;
-    plan 6)**. Reasoning the client never sees (such as
+    plan 6b)**. Reasoning the client never sees (such as
     OpenAI's hidden reasoning tokens) can't be counted from the relayed
     text, so those estimates run low **(our call)**. The provider's own
     usage events in the relayed stream count too: its prompt and cache
@@ -1737,7 +1739,7 @@ migrations **(our call** on the libraries).
   (`97dabcd`), and Obot's budget "isn't a hard ceiling" (`7424fe114`).
   One uncached full-context Claude Opus 5.5 request costs up to $6.56 at
   the catalog's prices, so a small CI budget can end several requests over.
-- **Hard caps (decided, 2026-12-03, D284; plan 6, after a spike).** An
+- **Hard caps (decided, 2026-12-03, D284; plan 6b, after a spike).** An
   admin can make a budget a hard cap (`hard: true`). `extAuthz` then holds
   each request's worst case against the budget before admitting it, and
   refuses with 402 `budget_exhausted` a request whose hold doesn't fit what
@@ -1784,7 +1786,7 @@ migrations **(our call** on the libraries).
 - Users see their own spend, limits and reset dates in the UI and in
   `sekisho status`. Admins see spend by person, environment, key and
   coding tool (below).
-- **Cache rebuilds (decided, 2026-11-17; plan 6).** Prompt caching keeps a
+- **Cache rebuilds (decided, 2026-11-17, D180; plan 6b).** Prompt caching keeps a
   long coding session cheap only while the cache stays warm. Anthropic's
   cache lasts 5 minutes after its last use, or 1 hour if asked for. After a
   longer break, the next request writes the whole context to the cache
@@ -1806,17 +1808,17 @@ migrations **(our call** on the libraries).
   when two sessions share one key, because one keeps the key busy while the
   other's cache expires **(our call)**. A provider that doesn't report cache
   counts shows no figure, never a zero, as ACH's reports do **(our call)**.
-  Plan 6 settles how long a cache is taken to last (5 minutes, or 1 hour
+  Plan 6b settles how long a cache is taken to last (5 minutes, or 1 hour
   when the provider reports a 1-hour write) and the smallest write that
   counts **(our call)**. The report reads the audit's records of model calls
   (9.11). Today Sekisho keeps only budget totals.
-- **The coding tool behind each call (decided, 2026-11-22, D226; plans 4
-  and 6).** The same model can do very differently in different harnesses,
+- **The coding tool behind each call (decided, 2026-11-22, D226; plans
+  4, 6 and 6b).** The same model can do very differently in different harnesses,
   and Sekisho sees one team, model and budget across all eight tools. So
   each model call records which coding tool made it, and its version, for
   reports only. Plan 4's `use` and `sekisho run` send a header of
   Sekisho's own naming the tool. Plan 6 records it, with the version read
-  from the User-Agent, and its reports group by it: what each tool costs
+  from the User-Agent, and plan 6b's reports group by it: what each tool costs
   per person, environment and model, its cache rebuilds (above), its
   refusals, and which versions are in use. A User-Agent alone can't be
   trusted: through any gateway but Anthropic's, Qwen Code sends
@@ -1853,7 +1855,7 @@ migrations **(our call** on the libraries).
     since Codex's carries the OS and terminal. Exports name the fields as
     OpenTelemetry does (`user_agent.original`, `user_agent.name`,
     `user_agent.version`) **(D229)**;
-  - plan 6's views: spend, cache rebuilds and refusals by tool, and a
+  - plan 6b's views: spend, cache rebuilds and refusals by tool, and a
     "tool versions in use" page listing each tool's versions with who uses
     them and when each was last seen, an inventory long before release 4's
     device agent. MCP calls get their tool from the same header,
@@ -1864,7 +1866,7 @@ migrations **(our call** on the libraries).
     Code's request class (`main`, `subagent`, `compaction`, `auxiliary`),
     sent only with `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, waits for D225's
     spike, which checks that agentgateway handles those headers for every
-    provider kind **(D230)**. Once it is recorded, plan 6's reports count
+    provider kind **(D230)**. Once it is recorded, plan 6b's reports count
     compactions per session beside cache rebuilds, so compaction thrashing
     shows: the "ext" post found Claude Code ending sessions after three
     refills in a row **(our call, 2026-12-03, D287)**.
@@ -1914,7 +1916,7 @@ migrations **(our call** on the libraries).
   the limit and, for a budget that names models, say which of the
   environment's models it leaves usable. The gateway never switches a
   request to another model itself: the 402 (D234) says the budget ran
-  out, and the person or the tool chooses. Plan 6 builds it. Chosen over
+  out, and the person or the tool chooses. Plan 6b builds it. Chosen over
   a gateway step-down to the small model, which changes answers without
   anyone choosing, loses the prompt cache and overlaps release 2's
   routing. Found in the Goldman Sachs thread (HN 50415628; research
@@ -1929,8 +1931,8 @@ migrations **(our call** on the libraries).
   labels its environment had when the spend was recorded, so relabelling an
   environment doesn't move past spend, as with cloud cost-allocation tags
   **(our call)**. CSV and JSON exports carry the labels too.
-  Release 1 targets the latest ratified FOCUS version when plan 6 is written
-  **(our call)**. FOCUS 1.5, due in December 2026, adds columns for the model,
+  Release 1 targets FOCUS 1.5, the latest ratified version when plan 6 was
+  written (D352; plan 6b builds it). It adds columns for the model,
   cache status and requester, which Sekisho already records. The export
   reports the recorded USD amounts (billing currency USD), and FinOps tools
   convert them as they do cloud bills **(our call)**. **Conformant
@@ -2181,7 +2183,7 @@ migrations **(our call** on the libraries).
       says `instructions: keep`, which admins review with the entry.
       Local servers talk to the tool directly, so this covers remote
       servers only. Tool descriptions still pass; checking them for
-      changes waits for release 3 (section 3). ACH (`889ebdc`) leaves
+      changes waits for release 3 (section 5). ACH (`889ebdc`) leaves
       instructions to LiteLLM, and Obot (`ab950ea6e`) passes them,
       though its MCP response hooks could rewrite them.
     - **How (our call, 2026-12-06, D297).** Every environment's internal MCP route
@@ -2221,7 +2223,7 @@ migrations **(our call** on the libraries).
     - **Kept text and conversations (our call, 2026-12-10, D316-D318).**
       D316: a kept server's text is also refused (kept as none) when it
       holds any zero-width, bidirectional or tag character anywhere, the
-      strict check a skill's text gets, not only the critical findings of the
+      strict check an instruction's text gets (D221), not only the critical findings of the
       Unicode scan: the text is in every turn of the model's context.
       D317: Sekisho's own conversation (an agent tool's `conversation_id`)
       exists and is shown only when the agent gave a task or context ID, and
@@ -2336,7 +2338,7 @@ migrations **(our call** on the libraries).
     caller's identity and the record of the call happen once, in one place.
     ACH does this by having the tool call its own A2A route.
   - **Long tasks fit the coding tools' limits** (section 11). While the
-    agent works, Sekisho sends progress at least every 30 seconds, even
+    agent works, Sekisho sends progress at least every 20 seconds (D268), even
     when the agent reports nothing. A client that declares the MCP tasks
     extension (today only Claude Code) can be answered with an MCP task,
     which it polls until the answer is ready. Other clients get a plain
@@ -2815,7 +2817,7 @@ migrations **(our call** on the libraries).
 
   | Command | What it does |
   |---|---|
-  | `sekisho login [url]` | Sign in (browser, or `--no-browser` for the device flow) |
+  | `sekisho login [url]` | Sign in (browser, or `--device` for the device flow; `--no-browser` only prints the link, for a browser on the same machine) |
   | `sekisho env list` | List the environments the user can use |
   | `sekisho use <env> [--target …] [--global]` | Install an environment |
   | `sekisho status` | Show what's installed, whether it's current, the user's spend, quarantined entries still installed, and unmanaged config |
@@ -2825,6 +2827,9 @@ migrations **(our call** on the libraries).
   | `sekisho mcp <env>` | Run the local bridge to the environment's MCP endpoint, which coding tools start over SSH and in CI (plan 5, D280) |
   | `sekisho connections` | List, connect and disconnect accounts on remote MCP servers (plan 5, D272) |
   | `sekisho keys …` | Manage environment keys |
+  | `sekisho agents …` | List the agents one holds a level on, their keys, and ask for tools for them (plan 5b, section 9.14) |
+  | `sekisho grants …` | Approve or refuse the tools asked for agents, for entries' owners and admins (plan 5b, D340) |
+  | `sekisho audit export` | Save audit records to a file (plan 6, D381) |
   | `sekisho check [path]` | Check catalog sources and Git-mode environments, offline or with `--server` (section 9.9) |
   | `sekisho logout` | Sign out |
 
@@ -3441,7 +3446,7 @@ migrations **(our call** on the libraries).
     needs the sum done again.
 - Prompt and response contents are not recorded in release 1.
 - Admins browse and filter by user, environment, key, model, coding tool,
-  server, tool and time, and export CSV or JSON. Users see their own
+  server, tool and time, and export NDJSON or CSV. Users see their own
   events. **How (our call, plan 6 2026-12-21, D361):** `GET
   /api/v1/audit/events` and `/api/v1/audit/calls` page by an opaque cursor
   bound to its filter (100 a page, at most 1,000), newest first by
@@ -4473,7 +4478,8 @@ Notes for releases 2 and 3, from the
       are off by default where the tool lets an admin turn them off, since
       they can carry paths and code; an admin can allow them. A tool's own
       OpenTelemetry export can be pointed at Sekisho's OTLP receiver
-      (plan 6) instead, as ACH (`a9d0384`, `collect-tool-metrics.md`)
+      instead, once release 2 widens it: plan 6's takes only the gateway's
+      request spans (D369). That is as ACH (`a9d0384`, `collect-tool-metrics.md`)
       relays Claude Code's and Codex's metrics;
     - auto-update stays the tool's default, since pinning it holds back
       security fixes; an admin may pin it;
@@ -4823,7 +4829,7 @@ real install yet:
   asked while writing plan 3): a changed card is an update an admin
   applies, and agentgateway v1.7.0's broken signatures and doubled card
   paths never reach clients.
-- A cache-rebuild report in plan 6: cache-read and cache-write spend, the
+- A cache-rebuild report in plan 6b: cache-read and cache-write spend, the
   share of input read from the cache, and estimated cache rebuilds after
   idle breaks, by person, environment, key and model (2026-11-17, D180,
   section 9.6; prompted by Tokendoctor on Hacker News). Read ACH
@@ -4885,8 +4891,8 @@ real install yet:
   tools, `.private/research/coding-tool-attribution.md`): each model call
   records which coding tool made it, and its version, for reports only,
   from a header of Sekisho's own that plan 4's `use` and `sekisho run`
-  send, the version read from the User-Agent; plan 6 records and
-  reports it (D226).
+  send, the version read from the User-Agent; plan 6 records it and
+  plan 6b reports it (D226).
 - Pi's models (2026-11-27, writing plan 4's Task 9, after reading Pi
   `ccda1f7` and ACH `d94145b`, which wires no Pi models and loads its Pi
   instructions through an extension): a fixed Pi extension that, inside
@@ -4958,8 +4964,9 @@ real install yet:
   through or keeping only an approved version; section 9.7; D296).
 - A model can be set to leave `stream_options` out of streamed requests,
   for hosts that refuse it, such as Mistral on Microsoft Foundry
-  (2026-12-06, chosen over documenting the limit only or waiting, with an
-  agentgateway issue asking for a supported way; section 9.3; D298).
+  (2026-12-06, chosen over documenting the limit only or waiting; the
+  agentgateway issue that was to ask for a supported way isn't sent, D379;
+  section 9.3; D298).
 - Only admins give or take Call on an agent; Managers give Run and
   Manage (2026-12-06, after Alter's Hacker News thread: a called agent
   works with its own access, so Call lends it; chosen over letting
@@ -4972,12 +4979,12 @@ real install yet:
 - Release 3's approvals are decided on a signed-in Sekisho page reached
   by a link in the tool result, bound to the exact arguments, never
   through MCP elicitation (2026-12-07, after Coral's ADR 0029; replaces
-  section 11's note on URL-mode elicitation; D303).
+  an earlier note on URL-mode elicitation; section 13; D303).
 - Release 2's enforced settings include the settings that switch a
   tool's hooks off or skip them, such as Claude Code's and Copilot CLI's
   `disableAllHooks` and Codex's hook approvals, wherever the tool lets an
   admin enforce them (2026-12-07, after Stroq's per-tool hook notes and
-  Obot's device enforcement; section 11; D304).
+  Obot's device enforcement; section 13; D304).
 - Release 2's enforced settings also cover what a tool sends around the
   gateway (2026-12-12, after the Hacker News sweep of that date; section
   13; D330). How (our calls): subscription and other-organization
@@ -4990,7 +4997,7 @@ real install yet:
 - Release 3's guardrails start with one-way redaction on the model
   route, then reversible placeholders restored in the answer as an
   opt-in per environment after a spike (2026-12-07, after Stroq's MCP
-  cloak; section 11; D305).
+  cloak; section 13; D305).
 - Release 3's guardrails also check MCP tool results, resources and
   prompts for hidden or agent-addressed text (2026-12-12, after the
   Hacker News sweep of that date: GitLab's hidden text for agents;
@@ -5006,7 +5013,7 @@ real install yet:
 - A budget can name models, so a cap on some models leaves the others
   usable, and its alerts say which models are left; the gateway never
   switches models itself (2026-12-07, after the Goldman Sachs thread;
-  chosen over a step-down to the small model; plan 6; section 9.6; D307).
+  chosen over a step-down to the small model; plan 6b; section 9.6; D307).
 - Admins can revoke every key of an environment, or of the install, in
   one action (2026-12-07, after OpenCode's credential leak; plan 8;
   section 9.5; D308).
@@ -5021,36 +5028,6 @@ real install yet:
 - The gateway agent writes each version once: the patched build watches
   its config file before it reloads, so D162's second write is gone
   (2026-12-08, section 9.4; D311, reversing D162).
-- A 401 just after connecting (within 30 s) doesn't mark the connection
-  as needing sign-in: the call may have gone out before the gateway had
-  the config (2026-12-09, section 9.7; D312, our call).
-- An A2A route answers a task or context that isn't the caller's with
-  `-32001` at HTTP 404, and an unknown, unlisted, quarantined or
-  interface-less agent with one 404, `no such agent` (2026-12-10, section
-  9.8; D313, our call).
-- A2A routes take environment keys and `sekisho token` or session tokens,
-  refuse MCP-endpoint tokens, and check no model or budget (2026-12-10,
-  section 9.8; D314, our call).
-- An A2A entry's page shows an `a2a` object, and an admin sets or removes
-  the agent's credential at the entry's `/credential`, the value never
-  answered (2026-12-10, section 9.8; D315, our call).
-- A kept server's text with any hidden character is kept as none; a
-  conversation exists only when the agent gave an ID, and a task continues
-  only after `input-required`; the MCP route's `extAuthz` reads the first
-  32 KiB of a body (2026-12-10, section 9.7; D316, D317, D318, our calls).
-- A call becomes an MCP task only for a client that declares the tasks
-  extension on that request, after 10 s once the agent named its task; the
-  task's ID is the conversation's; the agent's states map to `working`,
-  `completed` (with the plain call's result), `cancelled` and `failed`; the
-  inner MCP route lets a call wait 300 s (2026-12-10, section 9.8; D319,
-  D320, D321, our calls).
-- `sekisho use` gives each tool the MCP endpoint as `sekisho-<env>`: the
-  delivery document's `mcp` exists only with a remote server or an A2A
-  agent and names each tool's client (D324); a project's `.mcp.json` gets
-  one value for Claude Code and Copilot CLI, naming neither (D322); the
-  bridge's variables reach it by name as each tool allows (D323); a new
-  route lists an environment's servers to connect, and a key's choice of
-  the bridge is never kept (D325) (2026-12-11, section 9.10; D322, D323, D324, D325, our calls).
 - Audit records account events: approving an MCP client, connecting and
   disconnecting an account, and making a key that can use connected
   accounts, never with a token (2026-12-01, section 9.11; D274).
@@ -5061,12 +5038,12 @@ real install yet:
   request's worst case before admitting it, and post-paid stays the
   default (2026-12-03, after UT Austin's "ext" post and its Hacker News
   thread, and reading ACH `97dabcd` and Obot `7424fe114`, both post-paid;
-  chosen over leaving it to a later release; plan 6 after a spike;
+  chosen over leaving it to a later release; plan 6b after a spike;
   section 9.6; D284).
 - Admin prices follow the catalog's long-context and service-tier rates
   by default, and an admin may give a model tiers of its own (2026-12-03,
   the same research; reverses plan 1c's review ruling that flat admin
-  prices win; plan 6; section 9.3; D285).
+  prices win; plan 6b; section 9.3; D285).
 - Session tokens, tokens for one MCP endpoint and caller tokens are signed
   with ES384 (ECDSA on P-384 with SHA-384, RFC 7518 section 3.4) instead of
   Ed25519, from plan 5b's first task (2026-12-12, after the Hacker News
@@ -5087,13 +5064,13 @@ real install yet:
   cherry-picks upstream's #4670 (`bb98295b`), which makes it the default
   for every TLS backend, so nothing is rendered per backend and the
   config doesn't grow; not an admin setting; an e2e test proves the
-  negotiated group; Sekisho's own fetches keep `ring` for now.
+  hybrid is offered first (D344); Sekisho's own fetches keep `ring` for now.
 - Gemini 4 models' default cache ratios become reads 0.05 and writes 1.25
-  times input, fixed in plan 6 rather than now (2026-12-12, after the same
+  times input, fixed in plan 6b rather than now (2026-12-12, after the same
   sweep: Google's new Gemini 4 cache rates from 2027-01-12; section 9.3;
   D328). How (our calls): a model ID starting with `gemini-4`, older
   Gemini models unchanged; opted-out projects set the write price by
-  hand; plan 6 checks how Gemini reports cache writes, which agentgateway
+  hand; plan 6b checks how Gemini reports cache writes, which agentgateway
   v1.8.1 doesn't read.
 
 - A Manager may set or clear an agent's A2A link even though the link is
@@ -5279,6 +5256,36 @@ real install yet:
   when written unless the approver names the digest they read, and a
   requester can't approve their own request unless they are an admin.
 
+- A 401 just after connecting (within 30 s) doesn't mark the connection
+  as needing sign-in: the call may have gone out before the gateway had
+  the config (2026-12-09, section 9.7; D312, our call).
+- An A2A route answers a task or context that isn't the caller's with
+  `-32001` at HTTP 404, and an unknown, unlisted, quarantined or
+  interface-less agent with one 404, `no such agent` (2026-12-10, section
+  9.8; D313, our call).
+- A2A routes take environment keys and `sekisho token` or session tokens,
+  refuse MCP-endpoint tokens, and check no model or budget (2026-12-10,
+  section 9.8; D314, our call).
+- An A2A entry's page shows an `a2a` object, and an admin sets or removes
+  the agent's credential at the entry's `/credential`, the value never
+  answered (2026-12-10, section 9.8; D315, our call).
+- A kept server's text with any hidden character is kept as none; a
+  conversation exists only when the agent gave an ID, and a task continues
+  only after `input-required`; the MCP route's `extAuthz` reads the first
+  32 KiB of a body (2026-12-10, section 9.7; D316, D317, D318, our calls).
+- A call becomes an MCP task only for a client that declares the tasks
+  extension on that request, after 10 s once the agent named its task; the
+  task's ID is the conversation's; the agent's states map to `working`,
+  `completed` (with the plain call's result), `cancelled` and `failed`; the
+  inner MCP route lets a call wait 300 s (2026-12-10, section 9.8; D319,
+  D320, D321, our calls).
+- `sekisho use` gives each tool the MCP endpoint as `sekisho-<env>`: the
+  delivery document's `mcp` exists only with a remote server or an A2A
+  agent and names each tool's client (D324); a project's `.mcp.json` gets
+  one value for Claude Code and Copilot CLI, naming neither (D322); the
+  bridge's variables reach it by name as each tool allows (D323); a new
+  route lists an environment's servers to connect, and a key's choice of
+  the bridge is never kept (D325) (2026-12-11, section 9.10; D322, D323, D324, D325, our calls).
 - Plan 6's calls (2026-12-21; sections 9.1, 9.6, 9.11, 9.12, 9.13): the
   hooks write the audit's records to PostgreSQL and are its system of
   record, OTLP traces only enrichment joined by request ID (D355);
@@ -5354,7 +5361,7 @@ real install yet:
   review of serde_json 1.0.157).
 - The patched gateway answers 400 to a model request that holds
   `$serde_json::private::RawValue` as a key, since a second model could hide
-  behind it (D392; section 3's fork, its image `1.8.1-4`, 2026-12-29).
+  behind it (D392; section 7, the fork's image `1.8.1-4`, 2026-12-29).
 - How a second model is checked (D393; section 9.4, 2026-12-29): the gateway
   sends the hook what the body says of other models in `x-sekisho-fields`,
   tools in Responses `input` items and Anthropic messages included. A second
@@ -5414,8 +5421,8 @@ real install yet:
     24 hours, by Standard Webhooks (D362, which replaced the per-install
     secret and the hour of retries, 2026-12-21). They refuse private
     addresses unless an admin allows the host.
-  - FOCUS export targets the latest ratified FOCUS version when plan 6 is
-    written. Sekisho's dimensions travel as tags.
+  - FOCUS export targets FOCUS 1.5, the latest ratified version when plan 6
+    was written (D352; plan 6b builds it). Sekisho's dimensions travel as tags.
   - A quarantine keeps the entry listed, marked, in each environment, so
     lifting it restores them unchanged. Quarantined content already on a
     machine is removed by the next `sekisho use`. The owner and admins are
@@ -5450,7 +5457,7 @@ real install yet:
     built-in provider's base URL without a path gets the default base path.
     From plan 1d an authorization rule replaces the first two (D120).
 - With the display currency (2026-11-10; section 9.6): changing the display
-  currency itself, and rounding, are settled in plan 6; the FOCUS export
+  currency itself, and rounding, are settled by D368; the FOCUS export
   reports USD.
 - Writing plan 1b (2026-11-10; section 9.3): a provider's API format never
   changes after it is added (until plan 1d, when providers stopped having
@@ -5470,7 +5477,7 @@ real install yet:
     the agentgateway pin moves, to price estimates for such models;
   - the default cache ratios per API format (Anthropic: reads 0.1, writes
     1.25 times input; OpenAI: reads 0.5, writes 1; Gemini: reads 0.25,
-    writes 1, and Gemini 4 from plan 6 reads 0.05, writes 1.25, D328), and cache prices are accepted only with input and output
+    writes 1, and Gemini 4 from plan 6b reads 0.05, writes 1.25, D328), and cache prices are accepted only with input and output
     prices;
   - each request is charged exactly once; each estimated charge is logged,
     with no separate "estimated" figure in release 1; a request with no
@@ -5561,7 +5568,7 @@ real install yet:
   from the [A2A research](../../research/a2a.md)):
   - each agent's tool has a name of its own on the endpoint;
   - the tool goes through the same checks as the A2A route;
-  - progress at least every 30 seconds;
+  - progress at least every 30 seconds (20 since D268);
   - an MCP task for clients that declare the MCP tasks extension, and a
     plain call for the rest;
   - after a dropped stream, Sekisho resubscribes or fetches the task;
@@ -5591,7 +5598,7 @@ real install yet:
   - Claude Code's main, Opus, Sonnet, Haiku and subagent models are all
     written from the environment's default and small models;
   - models agentgateway's catalog marks `deprecated` are shown and warned
-    about (plan 6, shown in plan 7);
+    about (plan 6b, shown in plan 7);
   - from plan 1d the model routes are one `llm:` block: the environment
     comes from the path, an authorization rule admits only POST to model
     endpoints, charges read the environment from request metadata, and
@@ -5617,13 +5624,13 @@ real install yet:
     to other agents;
   - an agent's keys are ordinary environment keys owned by the agent; each
     records its creator and is invalid while that person lacks Run, can't
-    use the key's environment, or is disabled or offboarded, and is revoked
-    after 7 days of that (D408); no OAuth
+    use the key's environment, or is disabled, and is revoked when they are
+    offboarded (D336) or after 7 days of that (D408); no OAuth
     client-credentials grant in release 1;
   - the caller's token reuses Sekisho's session-token signing keys and
     JWKS, with the agent as audience;
   - a coding tool started as an agent gets a short-lived token naming the
-    agent and the person, if plan 5b can build it;
+    agent and the person (built in plan 5b, D342);
   - an agent's spend, including work it does when called, is charged to
     the agent;
   - Call is enforced on A2A entries linked to an agent, on top of the
@@ -5789,7 +5796,7 @@ real install yet:
     (D228);
   - the raw User-Agent kept in the audit only, cut to 256 characters,
     exported under OpenTelemetry's names (D229);
-  - plan 6's views by tool and its "tool versions in use" page; MCP
+  - plan 6b's views by tool and its "tool versions in use" page; MCP
     calls' tool from `clientInfo` in plan 5 (amended by D273: the header); Claude Code's request class
     waits for D225's spike (D230).
 - Copilot CLI starts through `sekisho run` with the run's key in
@@ -5871,7 +5878,7 @@ real install yet:
   (D284's details); admin tiers scaled part by part from the catalog's
   ratios (D285's details); estimates for streams that end early take the
   long-context and service-tier rates too (D286); compactions per session
-  in plan 6's reports, once D230's request class is recorded (D287).
+  in plan 6b's reports, once D230's request class is recorded (D287).
 
 **Decided while writing plan 1** (recorded in sections 7, 9.3, 9.5, 9.6 and 10):
 

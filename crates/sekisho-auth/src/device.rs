@@ -1,5 +1,5 @@
 //! The RFC 8628 device flow, for machines without a browser
-//! (`sekisho login --no-browser`).
+//! (`sekisho login --device`).
 //!
 //! The device shows a code; the person types it on Sekisho's device page in
 //! any browser, checks the confirmation page (which names the client), and

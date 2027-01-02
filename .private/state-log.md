@@ -1885,7 +1885,8 @@ below are as of then.
 - Left open: the same answer when its report reaches another replica (belongs
   to issue #39), and Gemini's stream as a JSON array (D210).
 - Windows: 599 tests of `sekisho-hooks`, `sekisho-gateway` and
-  `sekisho-testkit` passed. The `spend` suite is to run on GitHub.
+  `sekisho-testkit` passed. The `spend` suite passed
+  on Windows with Docker Desktop (5 of 5, 2027-01-02), the new test included.
 
 ## 2027-01-02: project skills and context notes checked
 
@@ -1901,3 +1902,25 @@ below are as of then.
   `working-with-agentgateway` skill. No decision to move to it.
 - The memory note on the project is now a pointer to these files; its history
   was already here, in the plans index, the design and Git.
+
+## 2027-01-02: whole design read for contradictions
+
+The reading pass of `auditing-sekisho-docs` that the check above left out:
+the whole design, the plans index, and every plan's scope notes and Global
+Constraints. Plans 1 to 5b are finished records and were left as written.
+No decision changed. Corrected:
+
+- Work that D367 moved to plan 6b still said plan 6: 28 places in the
+  design, 8 rows of `decisions.tsv`.
+- The architecture showed an OTLP audit receiver; the hooks write the audit
+  (D355), and the receiver is for traces only.
+- `sekisho login --no-browser` was given for machines without a browser in
+  the design, the README and a comment; that is `--device`.
+- The roles left out the auditor (D382); the CLI table left out `agents`,
+  `grants` and `audit export`; audit exports are NDJSON or CSV, not JSON.
+- D107's 30 s of progress is 20 s (D268, as built); D331's test proves the
+  hybrid is offered, not negotiated (D344); an agent's key is revoked at
+  offboarding, not only invalid (D336); D298's agentgateway issue isn't
+  sent (D379); D316's check is the one for instructions, not skills.
+- D312 to D325 are our calls but stood in the owner's list; moved. Wrong
+  section numbers of D303, D304, D305 and D392 put right.
