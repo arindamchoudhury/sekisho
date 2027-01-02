@@ -1,4 +1,4 @@
-# Sekisho: session history (private, not in Git)
+# Sekisho: session history (private notes, tracked in Git)
 
 Moved out of `CLAUDE.local.md` on 2026-12-07, so it is no longer loaded into
 every session. Read it when you need the background of an earlier task.
@@ -1886,3 +1886,18 @@ below are as of then.
   to issue #39), and Gemini's stream as a JSON array (D210).
 - Windows: 599 tests of `sekisho-hooks`, `sekisho-gateway` and
   `sekisho-testkit` passed. The `spend` suite is to run on GitHub.
+
+## 2027-01-02: project skills and context notes checked
+
+- Checked `.claude/`, `CLAUDE.local.md` and the memory notes against the code,
+  the clones and GitHub; audit 410/410 before and after.
+- Fixed: the clone table (it was from 2026-11-15), `v1.7.0` where the pin is
+  v1.8.1, the plan-writing skill's test order (GitHub Actions, D386), follow-ups
+  (GitHub issues) and execution rule (Opus subagents), the audit skill's keys
+  and accepted output, and the e2e suites named for an agentgateway bump.
+- Plan 6's Task 16 named migration 0033, which D398 took; 0033 to 0036 are
+  used, so it says 0037 now.
+- agentgateway v1.9.0 (2026-12-30): what it has and lacks for Sekisho is in the
+  `working-with-agentgateway` skill. No decision to move to it.
+- The memory note on the project is now a pointer to these files; its history
+  was already here, in the plans index, the design and Git.

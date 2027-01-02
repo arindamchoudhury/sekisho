@@ -172,7 +172,8 @@ Values from the design, and rules for this plan. Every task includes them.
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
   (records by target and by key, Task 13), 0031 (auditors and audit keys,
-  Task 13b), 0032 (webhooks and alerts), 0033 (trace spans).
+  Task 13b), 0032 (webhooks and alerts), and trace spans (Task 16) at the
+  next free number: 0037 on 2027-01-02, since fixes took 0033–0036.
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
   `x-sekisho-*`, key tokens `sek_<id>_<secret>`, audit keys'
   `sekaudit_<id>_<secret>` (D383). LF line endings.
@@ -273,7 +274,7 @@ task named owns each test.
 | `crates/sekisho-core/src/audit.rs` (new) | `AuditEvent`, `Actor`, `Credential`, `Target`, `Outcome`, `REASONS` |
 | `crates/sekisho-core/src/semconv.rs` (new) | The one mapping from record fields to OpenTelemetry and `sekisho.*` names, `SCHEMA_VERSION` |
 | `crates/sekisho-core/src/coding_tool.rs` (new) | `ToolInfo`, `parse_tool` (D228, D229) |
-| `crates/sekisho-store/migrations/0026…0033` | Audit tables, model calls and daily spend, a tool call's parent, session end, records by target, auditors and audit keys, webhooks, trace spans |
+| `crates/sekisho-store/migrations/0026…0032`, and `0037` | Audit tables, model calls and daily spend, a tool call's parent, session end, records by target, auditors and audit keys, webhooks, trace spans |
 | `crates/sekisho-store/src/audit/{mod,change,partitions,writer,query,retention}.rs` (new) | Records, partitions, the bounded writer, admin changes, keyset queries, retention |
 | `crates/sekisho-store/src/{model_calls,webhooks,traces}.rs` (new), `budgets.rs`, `sessions.rs`, `mcp/connections.rs`, `consents.rs`, `keys.rs` | Store side |
 | `crates/sekisho-hooks/src/{authz,ratelimit,mcp_guard,a2a,extproc}.rs` | The gateway-path writers |
@@ -2847,7 +2848,7 @@ one audit read, and a longer idle limit in the CLI (the judge's file).
 **Added 2026-12-27** from the approved design,
 `.private/superpowers/specs/2026-12-27-auditor-role-and-audit-keys-design.md`;
 read it first. It lands before Task 14, so that Task 17 proves it. Tasks 14
-and 16 now take migrations 0032 and 0033.
+and 16 now take migrations 0032 and 0033 (Task 16: 0037 since 2027-01-02).
 
 **Text reviewed before building (2026-12-27):** three Opus reviewers and a
 judge (`task-13b-text-review-judge.md` in the ledger folder): 0 Critical, 1
@@ -3630,7 +3631,7 @@ no route also produce an `unknown` span: ignore them. `backendAuth.key`
 arrives as `authorization: Bearer <key>` on gRPC and HTTP.
 
 **Files:**
-- Create: `crates/sekisho-store/migrations/0033_trace_spans.sql`,
+- Create: `crates/sekisho-store/migrations/0037_trace_spans.sql` (or the next free number),
   `crates/sekisho-store/src/traces.rs`,
   `crates/sekisho-server/src/otlp/{mod,grpc,http}.rs`,
   `crates/sekisho-gateway/src/render/tracing.rs`,
@@ -3660,7 +3661,7 @@ arrives as `authorization: Bearer <key>` on gRPC and HTTP.
   records are the system of record; joining by request ID), `docs/api.md`
 
 **Interfaces:**
-- Migration `0033`: `trace_spans (start_time timestamptz, trace_id
+- Migration `0037`: `trace_spans (start_time timestamptz, trace_id
   bytea, span_id bytea, parent_span_id bytea NULL, request_id text NULL,
   name text, kind smallint, end_time, status_code smallint, attributes
   jsonb CHECK (pg_column_size(attributes) <= 16384), received_at, primary

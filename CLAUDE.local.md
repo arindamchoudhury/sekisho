@@ -105,7 +105,8 @@ history entries there, never here, and update "Current state" below in place.
   (`docs/testing-on-wsl.md`). Symlink tests skip on Windows; run them,
   and the rest of `make unix`, with `docker compose -f e2e/unix.yml up --build
   --attach unix --exit-code-from unix` (D395; 15 s with nothing to compile).
-- **`validate.sh`** can't reach GitHub from this shell: seed
+- **`validate.sh`** downloads the schema itself (works again, checked
+  2027-01-02). If GitHub can't be reached, seed
   `${TMPDIR:-/tmp}/sekisho-agw-schema/config-<tag>.schema.json` from
   `git -C ../agentgateway show <tag>:schema/config.json`.
 - **By hand:** a check against the e2e stack needs a Compose override
@@ -115,9 +116,8 @@ history entries there, never here, and update "Current state" below in place.
   quotes: write scripts with the Write tool. No `protoc` is needed
   (`protox`). curl here has no HTTP/2, so gRPC can't be called from the
   shell. curl reaches Hacker News' Algolia API; Python's urllib is reset.
-- **Clones:** the agentgateway clone is on the user's branch
-  `fix/config-watch-rearm-before-reload`: leave the checkout alone and read
-  the pinned version at its tag (see "This machine"). Other read-only
+- **Clones:** read agentgateway's pinned version at its tag, without
+  changing the checkout (see "This machine"). Other read-only
   clones used for research: `C:/Users/arind/Projects/respan-gateway`,
   `multi-user-mcp-servers`, `coral` and `Stroq`.
 
@@ -129,28 +129,26 @@ history entries there, never here, and update "Current state" below in place.
   `C:\Users\arind\Projects\obot` (`obot-platform/obot`), both on `main`. The
   user wants these used and kept current, not scratchpad copies: `git fetch
   origin`, then `git pull --ff-only` when `main` is behind and the tree is
-  clean. Read only; never run their code. Last fetched: ACH
-  `9f72ecb` (2027-01-01), Obot `ad06e3400` (2026-12-31).
+  clean. Read only; never run their code. Last fetched 2027-01-02: ACH
+  `59a77f2`, Obot `ad06e3400`.
 - **Other reference clones (the user's instruction, 2026-11-15):** use
   these for every lookup, never a scratchpad copy or a fresh clone, and
   fetch each before use (the same steps as ACH and Obot; agentgateway from
   `upstream`, since its `origin` is our fork). Read only; never
   run their code.
 
-  | Clone | Repository | Last fetched 2026-11-15 |
+  | Clone | Repository | Last fetched |
   |---|---|---|
-  | `C:\Users\arind\Projects\agentgateway` | `agentgateway/agentgateway` | `main` `18f83707`; latest tag `v1.7.0` (`26f5aeb`) |
-  | `C:\Users\arind\Projects\apm` | `microsoft/apm` | `main` `f574a62c`; `v0.35.1` |
-  | `C:\Users\arind\Projects\agentic-identity-broker` | `zalando-incubator/agentic-identity-broker` | `main` `70759dc4`; `v0.1.146` |
-  | `C:\Users\arind\Projects\cupcake` | `eqtylab/cupcake` | `main` `27b94b8`; `v0.5.2` |
+  | `C:\Users\arind\Projects\agentgateway` | `agentgateway/agentgateway` | 2027-01-01: `upstream/main` `5ae327fc`; latest tag `v1.9.0` (`c6589dd8`); the checkout is behind |
+  | `C:\Users\arind\Projects\apm` | `microsoft/apm` | 2026-12-27: `main` `c4c9fcdd`; `v1.0.2` |
+  | `C:\Users\arind\Projects\agentic-identity-broker` | `zalando-incubator/agentic-identity-broker` | 2027-01-01: `origin/main` `abbd20dd`; `v0.2.61`; the checkout is behind |
+  | `C:\Users\arind\Projects\cupcake` | `eqtylab/cupcake` | 2026-11-30: `main` `27b94b8`; `v0.5.2` |
 
   agentgateway facts for the pinned version are read at its tag without
-  touching the checkout: `git -C <clone> show v1.7.0:<path>`,
-  `git -C <clone> grep <pattern> v1.7.0`. Fetching with `--tags` also
-  answers the pin-bump check: on 2026-11-15 no release after v1.7.0 had
-  #4302 or #4304, which are on `main` only (`69843a6e`, `2faf7b45`). This
-  replaces the notes above that say to re-clone agentgateway into a
-  scratchpad.
+  touching the checkout: `git -C <clone> show v1.8.1:<path>`,
+  `git -C <clone> grep <pattern> v1.8.1`; the fork's own changes are in the
+  worktree above. Fetching with `--tags` also answers the pin-bump check:
+  what v1.9.0 has and lacks is in the `working-with-agentgateway` skill.
 - Git for Windows' system config (`C:/Program Files/Git/etc/gitconfig`) sets
   `core.autocrlf=true`. The repo's `.gitattributes` (`* text=auto eol=lf`)
   overrides it. Without it, every checkout or merge rewrote the changed files

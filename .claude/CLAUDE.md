@@ -29,7 +29,7 @@ still never part of the public documentation. Where they are:
 | What | Path |
 |---|---|
 | Release 1 design. Section 14 lists every decision: **(decided)** = the owner decided; **(our call)** = can still change | `.private/superpowers/specs/2026-11-08-sekisho-release-1-design.md` |
-| Plans index (1, 1b, 2–8) | `.private/superpowers/plans/README.md` |
+| Plans index (1–8, with 1b, 1c, 1d, 5b and 6b) | `.private/superpowers/plans/README.md` |
 | Plan 1, governed gateway core | `.private/superpowers/plans/2026-11-08-plan-1-governed-gateway-core.md` |
 | Research: feature inventory, feasibility study, market research, building on agentgateway, spike results | `.private/research/` |
 | Comparison with ACH, Blue, Obot | `.private/comparison.md` |
@@ -105,7 +105,7 @@ still never part of the public documentation. Where they are:
 
 | What | Pin |
 |---|---|
-| Rust | 1.100.0, edition 2024; crate versions from plan 1's Tech Stack |
+| Rust | 1.100.0, edition 2024; crate versions in the root `Cargo.toml` |
 | New dependency versions | Must be at least 14 days old, indirect ones in `Cargo.lock` too. Cargo enforces it at resolution: `.cargo/config.toml` sets `registry.global-min-publish-age = "14 days"`. After any lockfile change, still run `bash .claude/skills/writing-sekisho-plans/pin-versions.sh --lock --since HEAD` and apply the pins it prints |
 | agentgateway | `ghcr.io/arindamchoudhury/agentgateway-sekisho:1.8.1-4` by digest (`e2e/docker-compose.yml`): v1.8.1 plus our fixes (D310), from the fork's branch `sekisho/v1.8.1`. v1.8.1 was used before it was 14 days old for v1.8.0's MCP session fixes (D246, D288). Run with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true` |
 | PostgreSQL | 18 |
@@ -132,5 +132,5 @@ Anywhere:
 ## Project skills
 
 - `auditing-sekisho-docs`: check that every document reflects every decision.
-- `writing-sekisho-plans`: write plan 1b or plans 2–8.
+- `writing-sekisho-plans`: write or revise a plan, or choose crate versions.
 - `working-with-agentgateway`: config, hooks, validation and version bumps.

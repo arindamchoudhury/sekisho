@@ -22,7 +22,8 @@ Values from the design, and rules for this plan. Every task includes them.
   tables), 0027 (model calls and daily spend), 0028 (a tool
   call's parent, Task 7, D373), 0029 (session absolute end), 0030
   (records by target and by key, Task 13), 0031 (auditors and audit keys,
-  Task 13b), 0032 (webhooks and alerts), 0033 (trace spans).
+  Task 13b), 0032 (webhooks and alerts), and trace spans (Task 16) at the
+  next free number: 0037 on 2027-01-02, since fixes took 0033–0036.
 - **Names:** crates `sekisho-*`, variables `SEKISHO_*`, headers
   `x-sekisho-*`, key tokens `sek_<id>_<secret>`, audit keys'
   `sekaudit_<id>_<secret>` (D383). LF line endings.

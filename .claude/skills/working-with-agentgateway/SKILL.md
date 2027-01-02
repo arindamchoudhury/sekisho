@@ -29,10 +29,16 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
   `sekisho-v<release>-<n>`; its workflow builds and pushes the image. Never
   push a `v*.*.*` tag to the fork: it starts upstream's release workflow. On
   a new upstream release, make `sekisho/v<release>` from its tag and
-  cherry-pick only the fixes it lacks. It is the first release with PRs
-  #4302 and #4304 (the DNS fix for #2810); Sekisho sets `config.dns.maxTtl:
-  5s`. List newer releases with `gh release list -R agentgateway/agentgateway`
+  cherry-pick only the fixes it lacks. List newer releases with `gh release list -R agentgateway/agentgateway`
   and compare with `gh api repos/agentgateway/agentgateway/compare/v1.8.1...<tag>`.
+- **v1.9.0** came out on 2026-12-30, so the 14-day rule allows it from
+  2027-01-13; nobody has decided to move to it. Read in its source: it has
+  #4670 and #4912, so those two cherry-picks would go. It still lacks the
+  config watch fix (#4427 and PR 4429 are open), and it locks `http` 1.6.0
+  with `SerAsHeaderValue` unchanged (below). The fork's other commits aren't
+  in it; whether it fixes the same things another way wasn't checked.
+- The DNS fix for #2810 (PRs #4302 and #4304) is in every release from
+  v1.8.0; Sekisho sets `config.dns.maxTtl: 5s`.
 - Run agentgateway with `AGENTGATEWAY_BEDROCK_RUNTIME_CONVERSE=true`: from
   v1.8.0 Bedrock Runtime chat uses the native OpenAI and Anthropic APIs by
   default (#4300), which need other IAM permissions and change which client
@@ -94,8 +100,9 @@ clone (`git clone --depth 1 --branch v1.8.1`) is enough.
     `crates/sekisho-hooks/src/mcp_guard.rs`, against `mcp/handler.rs`,
     `mcp/mod.rs` and `proxy/mod.rs` in `crates/agentgateway/src/`. Two of
     them match only while `AGENTGATEWAY_UNSAFE_EXPOSE_ERROR_DETAILS` is off;
-  - re-validate every config and re-run every e2e suite (`e2e`, `hosts`,
-    `people`, then `scale` last on a fresh stack).
+  - re-validate every config and re-run every e2e suite, once
+    (`gh workflow run ci.yml -f suites=all`, which gives `scale` the fresh
+    stack it needs).
 
 ## Validate a config
 

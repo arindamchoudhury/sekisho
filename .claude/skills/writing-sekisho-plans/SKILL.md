@@ -1,6 +1,6 @@
 ---
 name: writing-sekisho-plans
-description: Use when writing or revising a Sekisho release-1 implementation plan (plan 1b or plans 2–8), or when choosing or bumping dependency versions for one
+description: Use when writing or revising a Sekisho release-1 implementation plan (6b, 7 and 8 are still to write), or when choosing or bumping dependency versions for one
 ---
 
 # Writing Sekisho plans
@@ -19,15 +19,19 @@ Global Constraints, Review Focus, test-first tasks and self-review.
 1. Read:
    - the design sections that the plans index (`.private/superpowers/plans/README.md`)
      lists for this plan;
-   - plan 1's Global Constraints and Interfaces blocks;
+   - the newest plan's header and Global Constraints, which carry the current
+     rules, and plan 1's Interfaces blocks;
+   - the open GitHub issues that touch this plan (`gh issue list`): what
+     earlier plans left open is there, not in their ledgers;
    - the related research in `.private/research/`;
    - the pages in `docs/` that this plan's features touch, so each task
      can say what it adds or changes there.
 2. Check upstream facts live:
    - **agentgateway:** config shapes, protos and CEL fields at the pinned tag.
      **REQUIRED SUB-SKILL:** `working-with-agentgateway`.
-   - **Dex:** the gRPC API and feature flags at the pinned version
-     (`api_connectors_crud`, `sessions_enabled`, `api_sessions_identities_crud`).
+   - **Dex:** the gRPC API and feature flags at the pinned version. Only
+     `api_connectors_crud` is on; `sessions_enabled` and
+     `api_sessions_identities_crud` stay off (design 9.1).
    - **Crate versions:** run
      `bash .claude/skills/writing-sekisho-plans/pin-versions.sh <crate>...`.
      Use the "use" column, which is at least 14 days old.
@@ -108,6 +112,13 @@ Global Constraints, Review Focus, test-first tasks and self-review.
   is half an hour of stack time, and a second green run proves little a
   first one didn't. A test whose timing is in doubt is repeated alone
   (a handful of times), not with the whole set.
+- **Where the tests run** (D386): quick tests on the builder's machine, the
+  full run on GitHub Actions. So a task's order is: quick tests, docs,
+  review, commit at the owner's yes, the owner's push, the push's run, then
+  `gh workflow run ci.yml -f suites="..."` for the suites the task changes.
+  One run at a time.
+- **Work left for later** becomes a GitHub issue at the owner's yes; the
+  ledger keeps rulings and review history only.
 - Give commit steps explicit paths. The plan, its ledger and the design are
   tracked since 2026-12-11; commit them in their own commits, apart from
   the code.
@@ -117,8 +128,9 @@ Global Constraints, Review Focus, test-first tasks and self-review.
 1. Update this plan's row in the plans index (status, coverage) and the project
    memory.
 2. Run the `auditing-sekisho-docs` skill.
-3. Hand over: ask the user to review it and to choose an execution approach.
-   Recommend Native when the tasks share interfaces.
+3. Hand over: ask the user to review it. Tasks then run subagent-driven, each
+   done by an Opus agent at high effort (the owner's rule, 2026-12-25); the
+   plan's header says so.
 
 ## Common mistakes
 

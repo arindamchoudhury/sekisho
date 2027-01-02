@@ -26,8 +26,9 @@ problems were found by reading, not by the script.
    - `design` means **both** the design's body and its section 14. Use `body`
      or `sec14` alone only when the decision belongs in just one of them.
    - The other keys are `README`, `plan1`, `plan1b`, `plan1c`, `plan1d`,
-     `plan2`, `plan3`, `plan4`, `plan5`, `plans` (the index), `comparison`,
-     `inventory`, `agw`, `spike`, `claude`, `memory` and `memdocs`. Include
+     `plan2`, `plan3`, `plan4`, `plan5`, `plan5b`, `plan6`, `plans` (the
+     index), `comparison`, `inventory`, `agw`, `spike`, `claude`, `memory`
+     and `memdocs`. Include
      the plan that builds it, the index row where there is one, and the
      README when people will see the change. Add a key in `audit.sh` when a
      new plan exists.
@@ -54,7 +55,9 @@ problems were found by reading, not by the script.
    - client credentials are stripped, not refused;
    - design section 14's three lists: owner-decided, our call, and decided
      while planning;
-   - agentgateway: the dev pin against "ships on the fixed release";
+   - agentgateway: the same fork image and fixes (D310) in the design,
+     `.claude/CLAUDE.md`, the `working-with-agentgateway` skill and
+     `e2e/docker-compose.yml`;
    - every design requirement has an owning plan in the plans index.
 5. **Fix it in all places at once:** the design section, design section 14,
    the plans index, `.claude/CLAUDE.md` and the project memory, as relevant.
@@ -65,9 +68,12 @@ problems were found by reading, not by the script.
 
 - Broken links in `.private/environment-spec.md`, which point at the removed
   `examples/`; it is superseded.
+- The broken link `audit.md#how-long-records-are-kept` in plan 6, which quotes
+  text for `docs/`.
 - "Mooring" in the design's note recording the rename.
-- `PERSONAL DETAIL` for the example home folders in
-  `crates/sekisho-e2e/src/tools.rs` and `docs/cli.md`.
+- `PERSONAL DETAIL` for `/home/node`, the tools container's home, in
+  `crates/sekisho-e2e` (`src/tools.rs`, `src/walk.rs`, `tests/tool_mcp.rs`),
+  and the example home folder in `docs/cli.md`.
 
 ## Common mistakes
 
