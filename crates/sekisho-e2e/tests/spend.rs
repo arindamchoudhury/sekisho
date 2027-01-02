@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use sekisho_e2e::*;
+use sekisho_hooks::tokens::count_text;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
@@ -290,6 +291,42 @@ async fn a_host_that_sends_running_usage_is_charged_its_last() {
     assert_eq!(calls[0]["cost_total"], 1_000 * 3 + 20 * 15);
     assert_eq!(calls[0]["estimated"], false);
     wait_charged(&budget, 3_300).await;
+}
+
+/// An answer that comes whole from a host that gives no usage: its text is
+/// counted. A compressed one's too, since agentgateway decompresses it for the
+/// stream hook, and compresses it again for the client.
+#[tokio::test]
+#[ignore]
+async fn a_whole_answer_without_usage_is_charged_for_its_text() {
+    seed().await;
+    let (env, _, token, budget) = labelled_env("spend-whole", &[MODEL]).await;
+    for encoding in [None, Some("gzip")] {
+        let mut request = chat_as_client(&env, &token, MODEL, false).header("x-mock-usage", "none");
+        if let Some(encoding) = encoding {
+            request = request
+                .header("x-mock-encoding", encoding)
+                .header("accept-encoding", encoding);
+        }
+        let answer = request.send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let encoded = answer.headers().get("content-encoding");
+        assert_eq!(encoded.map(|e| e.to_str().unwrap()), encoding);
+        let body = answer.bytes().await.unwrap();
+        assert_eq!(body.starts_with(b"\x1f\x8b"), encoding.is_some());
+    }
+    let text: String = (0..20).map(|i| format!("t{i} ")).collect();
+    let output = count_text(&text) as i64;
+    let calls = wait_model_calls(&env, 2).await;
+    println!("whole, without usage: {:#}", json!(calls));
+    for call in &calls {
+        // The prompt is agentgateway's own count of it.
+        assert_eq!(pick(call, &["input_tokens", "output_tokens"]), [8, output]);
+        assert_eq!(call["cost_total"], 8 * 3 + output * 15);
+        assert_eq!(call["estimated"], true);
+        assert_eq!(call["status"], 200);
+    }
+    wait_charged(&budget, 2 * (8 * 3 + output * 15)).await;
 }
 
 /// Two replicas, with the stream guard in one and the rate-limit service in

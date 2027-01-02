@@ -1195,8 +1195,8 @@ fn descriptors_name_the_person() {
 }
 
 /// One descriptor per measure, each costed when the request ends: a cost
-/// agentgateway can't evaluate (no output count after a stream ended early)
-/// skips its descriptor, which is how Sekisho knows to estimate.
+/// agentgateway can't evaluate (no output count, as after a stream that ended
+/// early) skips its descriptor, which is how Sekisho knows to estimate.
 #[test]
 fn descriptors_report_each_measure() {
     let doc = rendered(&fixtures::basic());

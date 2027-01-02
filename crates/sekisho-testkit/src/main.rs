@@ -6,10 +6,11 @@
 //! `"stream": true` it streams server-sent events ending in `[DONE]`;
 //! otherwise it answers one JSON body with the same usage. The answer names
 //! the requested model, or `x-mock-model` when given (as providers report a
-//! dated model name). `x-mock-usage: none` leaves the usage chunk out of a
-//! stream, as a host that never reports usage on streams does.
+//! dated model name). `x-mock-usage: none` leaves the usage out, as a host
+//! that never reports it does: a stream's last chunk, or the body's `usage`.
 //! `x-mock-usage: running` puts the usage so far in every chunk as well, as
 //! vLLM does with `continuous_usage_stats`.
+//! `x-mock-encoding: gzip` compresses the JSON body.
 //! `x-mock-status: n` answers status `n` with an OpenAI error instead, as a
 //! provider that refuses the request does.
 //!
@@ -720,7 +721,7 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let (unreported, running) = (reports(b"none"), reports(b"running"));
     if body["stream"].as_bool() != Some(true) {
         let text: String = (0..chunks).map(|i| format!("t{i} ")).collect();
-        return Json(json!({
+        let mut answer = json!({
             "id": "mock",
             "object": "chat.completion",
             "created": 0,
@@ -730,9 +731,18 @@ async fn completions(headers: HeaderMap, Json(body): Json<Value>) -> Response {
                 "message": { "role": "assistant", "content": text },
                 "finish_reason": "stop",
             }],
-            "usage": usage,
-        }))
-        .into_response();
+        });
+        if !unreported {
+            answer["usage"] = usage;
+        }
+        if headers.get("x-mock-encoding").is_none_or(|v| v != "gzip") {
+            return Json(answer).into_response();
+        }
+        let headers = [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_ENCODING, "gzip"),
+        ];
+        return (headers, packages::gzip(answer.to_string().as_bytes())).into_response();
     }
 
     let id = stream_id(&headers);

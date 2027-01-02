@@ -43,7 +43,7 @@ history entries there, never here, and update "Current state" below in place.
   `dependencies.yml` runs cargo-deny each Monday and Dependabot opens update
   pull requests (D390), both only from `main`; the owner has switched on
   Dependabot alerts and security updates (2026-12-29).
-- **Decisions:** D1–D409, audit 409/409 (2027-01-01; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
+- **Decisions:** D1–D410, audit 410/410 (2027-01-02; a worktree needs `AUDIT_MEMORY_DIR` for the memory notes) (`audit.sh` takes about 5 s).
   The Hacker News sweep's questions 1–7 are all decided. No issues or
   PRs go to agentgateway (the user, 2026-12-26: the project doesn't take
   AI-written ones), so the drafts in `.private/research/` stay unposted;

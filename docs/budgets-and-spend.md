@@ -100,17 +100,28 @@ changes nothing. What it cost comes from the first of these that applies:
    provider reports a dated name such as `claude-sonnet-4-5-20250929`.
 2. When the provider reports and the model has no prices of its own, the
    cost agentgateway's model catalog gives.
-3. When a stream ends before the provider reports (the tool hung up, a
-   revoked key cut it, or Sekisho stopped), or ends with no usage at all
-   from a host that doesn't report it on streams, or with a count of no
-   output tokens although the tool received text, an estimate, at the
-   model's prices or else at agentgateway's catalog prices:
+3. When an answer ends before the provider reports (the tool hung up, a
+   revoked key cut it, or Sekisho stopped), or comes from a host that
+   reports no usage for it, or with a count of no output tokens although
+   the tool received text, an estimate, at the model's prices or else at
+   agentgateway's catalog prices:
    - input: the provider's count if it sent one, else agentgateway's own
      count of the prompt;
    - output: the answer text the tool received, counted the way
      agentgateway counts (OpenAI's `o200k_base` tokens, times 1.3 for
      Claude models, or 1.6 from Claude 4.7), or the provider's count so
      far if that is more.
+
+   This goes for a stream and for an answer that comes whole, as one JSON
+   body, in every API format but one. The answer text is what the model
+   wrote: its text, its reasoning where the host sends it, and the
+   arguments of its tool calls. Of a whole answer, Sekisho reads the first
+   1 MiB, images and other data in it included, so text beyond that isn't
+   counted. That much text alone is over 200,000 tokens of English.
+
+   The format that isn't read is a Gemini stream asked for without
+   `?alt=sse`, which comes as one JSON array. If it ends before
+   agentgateway reports its usage, only its prompt is charged.
 
    A model that has a price only under the name the provider answered with
    is found by agentgateway and not by Sekisho. The charge is then what
@@ -124,7 +135,7 @@ changes nothing. What it cost comes from the first of these that applies:
    so the provider never reports, and the charge is the prompt plus the
    answer relayed before the hang-up.
 
-   Sekisho waits 5 seconds after a stream ends for agentgateway's report
+   Sekisho waits 5 seconds after an answer ends for agentgateway's report
    before it estimates, so a late report still wins. A request that seems
    to hang is estimated only after an hour without a change, so a long
    answer is never cut short.

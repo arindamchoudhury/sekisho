@@ -5,7 +5,8 @@
 //! agentgateway as ext_proc dynamic metadata; the spend descriptors carry it
 //! back as `extproc.sekisho_request`. The hook adds the tokens of the answer
 //! text it relays to the client and finishes the tally when the stream ends,
-//! however it ends.
+//! however it ends. The text of an answer that comes whole, as one JSON body,
+//! is counted at its end, unless its headers came with the provider's count.
 //!
 //! agentgateway (v1.7.0 and v1.8.1) reports a request's usage to the
 //! rate-limit service when the provider's usage arrives, and never for a
@@ -32,11 +33,13 @@ use sekisho_core::coding_tool::ToolInfo;
 use sekisho_core::money::MicroUsd;
 use sekisho_core::names::EnvName;
 use sekisho_core::pricing::{PartSpend, PromptTokens};
+use serde::Deserialize;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
 
-use crate::ratelimit::Payer;
+use crate::ratelimit::{Payer, is_error};
 use crate::tokens::count_text;
 
 /// A tally nobody watches, untouched for this long, is dropped: no charge
@@ -60,8 +63,10 @@ const UNCLAIMED: Duration = Duration::from_secs(60);
 /// How often [`Tallies::open`] looks for tallies to drop.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
-/// A line longer than this is not an answer event (those are a few hundred
-/// bytes); it is skipped rather than kept in memory.
+/// How much of an answer is kept in memory. A longer line is not an answer
+/// event (those are a few hundred bytes) and is skipped. Of a longer whole
+/// answer the start is kept: as text, over 200,000 tokens of English, more
+/// than a model writes in one answer.
 const MAX_LINE: usize = 1 << 20;
 
 /// How much of a request's ID names the replica that relays it.
@@ -76,7 +81,8 @@ pub struct Tally {
     /// The `o200k` count of the answer text relayed to the client, before
     /// any model's scaling.
     pub answer_o200k: u64,
-    /// The provider's counts, from its own usage events in the stream.
+    /// The provider's counts, from its own usage events in the stream or from
+    /// a whole answer.
     pub usage: ProviderUsage,
 }
 
@@ -134,6 +140,9 @@ pub struct Start {
     /// it has a price. It goes by the model that answered, so it can know one
     /// that Sekisho doesn't find by the name asked for.
     pub catalog: Option<(MicroUsd, PartSpend)>,
+    /// The answer's status, if it was reported with one (a buffered answer's).
+    /// The stream hook may be cut off before it sees any.
+    pub status: Option<u16>,
     /// The counts came from a response-side call (the provider's, through
     /// agentgateway), which a request-side prompt count never replaces.
     pub from_response: bool,
@@ -173,6 +182,8 @@ pub enum Recorded {
 
 struct Entry {
     tally: Tally,
+    /// Its usage is what agentgateway counted of a whole answer.
+    counted: bool,
     finished: bool,
     start: Option<Start>,
     touched: Instant,
@@ -278,6 +289,7 @@ impl Tallies {
             id.clone(),
             Entry {
                 tally: Tally::default(),
+                counted: false,
                 finished: false,
                 start: None,
                 touched: now,
@@ -292,9 +304,27 @@ impl Tallies {
         self.touch(id, |e| e.tally.status = Some(status));
     }
 
-    /// Records the provider's counts from its stream.
+    /// Whether the text of `id`'s answer may decide its charge, once its
+    /// headers came: not an error's, nor one's whose last count is known or
+    /// which is already charged. Counting an answer that comes whole means
+    /// keeping it until then.
+    pub fn wants_text(&self, id: &str) -> bool {
+        self.book().entries.get(id).is_some_and(|e| {
+            let (tally, usage) = (&e.tally, &e.tally.usage);
+            let counted = usage.finished && usage.output.is_some_and(|output| output > 0);
+            !counted && !tally.status.is_some_and(is_error)
+        })
+    }
+
+    /// Records the provider's counts from its answer. Those agentgateway gave
+    /// of a whole one stay: it reads more than the client's format has fields
+    /// for, such as cache writes in Chat Completions.
     pub fn set_usage(&self, id: &str, usage: ProviderUsage) {
-        self.touch(id, |e| e.tally.usage = usage);
+        self.touch(id, |e| {
+            if !e.counted {
+                e.tally.usage = usage;
+            }
+        });
     }
 
     /// Records what agentgateway had counted when the answer's headers came:
@@ -304,6 +334,7 @@ impl Tallies {
         let known = (prompt.input > 0).then_some(prompt);
         self.touch(id, |e| match (output, &mut e.start) {
             (Some(output), _) => {
+                e.counted = true;
                 e.tally.usage = ProviderUsage {
                     prompt: known,
                     output: Some(output),
@@ -499,11 +530,14 @@ impl Tallies {
     }
 }
 
-/// Reads the answer text out of a streamed (server-sent events) answer,
-/// chunk by chunk, in whichever format the client speaks.
+/// Reads the answer text out of an answer, chunk by chunk, in whichever format
+/// the client speaks: streamed (server-sent events), or whole (one JSON body).
 #[derive(Default)]
 pub struct AnswerText {
-    /// The unfinished line from the chunks so far.
+    /// Whether the answer comes whole, which its first byte tells.
+    whole: Option<bool>,
+    /// The unfinished line from the chunks so far, or the whole answer's first
+    /// [`MAX_LINE`] bytes.
     line: Vec<u8>,
     /// The unfinished line grew past [`MAX_LINE`]: skip to its end.
     overlong: bool,
@@ -514,8 +548,17 @@ pub struct AnswerText {
 impl AnswerText {
     /// The `o200k` count of the answer text in the events this chunk
     /// completes. An event split across chunks is counted once, when its
-    /// line ends.
+    /// line ends. A whole answer is counted by [`AnswerText::end`].
     pub fn push(&mut self, chunk: &[u8]) -> u64 {
+        if self.whole.is_none() {
+            let first = chunk.iter().find(|b| !b.is_ascii_whitespace());
+            self.whole = first.map(|&b| b == b'{');
+        }
+        if self.whole == Some(true) {
+            let room = MAX_LINE - self.line.len();
+            self.line.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            return 0;
+        }
         let mut tokens = 0u64;
         let mut rest = chunk;
         while let Some(end) = rest.iter().position(|&b| b == b'\n') {
@@ -540,6 +583,21 @@ impl AnswerText {
                 self.overlong = true;
             }
         }
+        tokens
+    }
+
+    /// The answer has ended: the `o200k` count of a whole one's text, as far
+    /// as it came. Its usage, if it is all here, is read too.
+    pub fn end(&mut self) -> u64 {
+        let body = std::mem::take(&mut self.line);
+        if self.whole != Some(true) {
+            return 0;
+        }
+        whole_usage(&body, &mut self.usage);
+        let mut tokens = 0u64;
+        whole_text(&body, &mut |text| {
+            tokens = tokens.saturating_add(count_text(text));
+        });
         tokens
     }
 
@@ -612,17 +670,27 @@ fn provider_usage(event: &Value, usage: &mut ProviderUsage) {
             usage.finished = true;
             usage.count(anthropic(u), u["output_tokens"].as_u64());
         }
-        // OpenAI Responses: input with its cached part, output with reasoning.
-        Some("response.completed" | "response.incomplete") => {
-            let u = &event["response"]["usage"];
-            let cached = &u["input_tokens_details"]["cached_tokens"];
-            usage.finished = true;
-            usage.count(
-                prompt(&u["input_tokens"], cached),
-                u["output_tokens"].as_u64(),
-            );
+        // A whole answer.
+        Some("message") => {
+            let u = &event["usage"];
+            usage.count(anthropic(u), u["output_tokens"].as_u64());
         }
         _ => {}
+    }
+    // OpenAI Responses: input with its cached part, output with reasoning.
+    let response = match event["type"].as_str() {
+        Some("response.completed" | "response.incomplete") => &event["response"],
+        _ if event["object"] == "response" => event, // a whole answer
+        _ => &Value::Null,
+    };
+    if !response.is_null() {
+        let u = &response["usage"];
+        let cached = &u["input_tokens_details"]["cached_tokens"];
+        usage.finished = true;
+        usage.count(
+            prompt(&u["input_tokens"], cached),
+            u["output_tokens"].as_u64(),
+        );
     }
     // OpenAI chat: a finish reason, then a chunk with the usage and no choice.
     // Some hosts put the usage in the chunk that finishes, or in every one.
@@ -656,8 +724,230 @@ fn provider_usage(event: &Value, usage: &mut ProviderUsage) {
     }
 }
 
+/// Reads the provider's counts in a whole answer into `usage`. One that isn't
+/// complete gives none.
+fn whole_usage(body: &[u8], usage: &mut ProviderUsage) {
+    /// What [`provider_usage`] reads of it; the rest isn't kept.
+    #[derive(Deserialize)]
+    struct Counts {
+        #[serde(default)]
+        r#type: Value,
+        #[serde(default)]
+        object: Value,
+        #[serde(default)]
+        usage: Value,
+        #[serde(default, rename = "usageMetadata")]
+        usage_metadata: Value,
+    }
+    let Ok(counts) = serde_json::from_slice::<Counts>(body) else {
+        return;
+    };
+    usage.finished = true;
+    let answer = serde_json::json!({
+        "type": counts.r#type,
+        "object": counts.object,
+        "usage": counts.usage,
+        "usageMetadata": counts.usage_metadata,
+        // Nothing follows, so Gemini's counts are its last, also of a prompt
+        // it blocked.
+        "candidates": [{ "finishReason": "STOP" }],
+    });
+    provider_usage(&answer, usage);
+}
+
+/// Calls `found` with each piece of answer text in a whole answer: the text
+/// that [`answer_text`] finds in a stream of it. Of an answer cut short, with
+/// what came of it, but for a piece of JSON that isn't all there.
+fn whole_text(body: &[u8], found: &mut dyn FnMut(&str)) {
+    let body = match std::str::from_utf8(body) {
+        Ok(body) => body,
+        Err(error) => std::str::from_utf8(&body[..error.valid_up_to()]).unwrap_or_default(),
+    };
+    // The quote ends a string that was cut, which is then read like any other.
+    // After a complete answer it is never looked at.
+    let body = format!("{}\"", without_cut_escape(body));
+    let at = At::Answer;
+    // An error is where the answer was cut. What came before it was found.
+    let _ = Reader { at, found }.deserialize(&mut serde_json::Deserializer::from_str(&body));
+}
+
+/// `json` without the escape it was cut in, if it was: `\`, `\u12`, or the
+/// first half of a surrogate pair.
+fn without_cut_escape(json: &str) -> &str {
+    let mut json = json;
+    while let Some(at) = json.rfind('\\') {
+        let (before, escape) = json.split_at(at);
+        // After an odd number of others, it is the second of an escaped one.
+        let others = before.len() - before.trim_end_matches('\\').len();
+        let cut = match escape.as_bytes() {
+            _ if others % 2 == 1 => false,
+            [_] => true,
+            [_, b'u', digits @ ..] if digits.len() < 4 => true,
+            [
+                _,
+                b'u',
+                b'd' | b'D',
+                b'8' | b'9' | b'a' | b'b' | b'A' | b'B',
+                _,
+                _,
+            ] => true,
+            _ => false,
+        };
+        if !cut {
+            break;
+        }
+        json = before;
+    }
+    json
+}
+
+/// A place in a whole answer that leads to text. A list is the place of what
+/// is in it.
+#[derive(Clone, Copy)]
+enum At {
+    Answer,
+    Choice,
+    Message,
+    Call,
+    Function,
+    Block,
+    Item,
+    Output,
+    Action,
+    Operation,
+    Candidate,
+    Content,
+    Part,
+    FunctionCall,
+    Text,
+    /// An object whose JSON is the text.
+    Json,
+}
+
+impl At {
+    /// Where `field` of an object here leads, if to text.
+    fn field(self, field: &str) -> Option<Self> {
+        Some(match (self, field) {
+            // OpenAI chat.
+            (Self::Answer, "choices") => Self::Choice,
+            (Self::Choice, "message") => Self::Message,
+            (Self::Message, "content" | "reasoning_content" | "reasoning") => Self::Text,
+            (Self::Message, "tool_calls") => Self::Call,
+            (Self::Call, "function") => Self::Function,
+            (Self::Function, "arguments") => Self::Text,
+            // Anthropic.
+            (Self::Answer, "content") => Self::Block,
+            (Self::Block, "text" | "thinking") => Self::Text,
+            (Self::Block, "input") => Self::Json,
+            // OpenAI Responses: what its `*.delta` events give of each item.
+            (Self::Answer, "output") => Self::Item,
+            (Self::Item, "content" | "summary") => Self::Output,
+            (Self::Output, "text" | "refusal") => Self::Text,
+            (Self::Item, "arguments" | "input" | "code") => Self::Text,
+            (Self::Item, "action") => Self::Action,
+            (Self::Action, "commands") => Self::Text,
+            (Self::Item, "operation") => Self::Operation,
+            (Self::Operation, "diff") => Self::Text,
+            // Gemini.
+            (Self::Answer, "candidates") => Self::Candidate,
+            (Self::Candidate, "content") => Self::Content,
+            (Self::Content, "parts") => Self::Part,
+            (Self::Part, "text") => Self::Text,
+            (Self::Part, "functionCall") => Self::FunctionCall,
+            (Self::FunctionCall, "args") => Self::Json,
+            _ => return None,
+        })
+    }
+}
+
+/// Hands the text at and below `at` to `found` as it is read, so that none of
+/// it waits for the end of the answer, which may be missing.
+struct Reader<'f> {
+    at: At,
+    found: &'f mut dyn FnMut(&str),
+}
+
+impl<'de> DeserializeSeed<'de> for Reader<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
+        if !matches!(self.at, At::Json) {
+            return from.deserialize_any(self);
+        }
+        let value = Value::deserialize(from)?;
+        // Anthropic streams no text for a call without arguments.
+        if value.as_object().is_some_and(|o| !o.is_empty()) {
+            (self.found)(&value.to_string());
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for Reader<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any JSON")
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<(), E> {
+        if matches!(self.at, At::Text) && !text.is_empty() {
+            (self.found)(text);
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(field) = map.next_key::<String>()? {
+            match self.at.field(&field) {
+                Some(at) => map.next_value_seed(Reader {
+                    at,
+                    found: &mut *self.found,
+                })?,
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<(), A::Error> {
+        let at = self.at;
+        while list
+            .next_element_seed(Reader {
+                at,
+                found: &mut *self.found,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+}
+
 /// Calls `found` with each piece of answer text in one event. Usage and
-/// bookkeeping events hold none.
+/// bookkeeping events hold none. [`At::field`] says where the same text is in
+/// a whole answer: keep the two alike.
 fn answer_text(event: &Value, found: &mut dyn FnMut(&str)) {
     match &event["delta"] {
         // Anthropic: text, thinking and tool input.
@@ -736,6 +1026,7 @@ mod tests {
             },
             output: None,
             catalog: None,
+            status: None,
             from_response: false,
             context: context("ada"),
         }
@@ -842,6 +1133,227 @@ mod tests {
         );
     }
 
+    /// A whole answer, pushed in chunks of `size` bytes: what its text comes
+    /// to once it has ended.
+    fn whole(json: &str, size: usize) -> (u64, AnswerText) {
+        let mut answer = AnswerText::default();
+        for chunk in json.as_bytes().chunks(size) {
+            assert_eq!(answer.push(chunk), 0, "counted when it ends");
+        }
+        (answer.end(), answer)
+    }
+
+    fn tokens_of(texts: &[&str]) -> u64 {
+        texts.iter().map(|t| count_text(t)).sum()
+    }
+
+    /// What a stream of the same answer counts, and nothing else of it.
+    #[test]
+    fn each_format_yields_a_whole_answers_text() {
+        let cases: [(&str, &[&str]); 5] = [
+            (
+                r#"{"id":"msg_1","type":"message","role":"assistant","model":"not counted","content":[
+                    {"type":"thinking","thinking":"Let me think it over","signature":"bm90IGNvdW50ZWQ="},
+                    {"type":"text","text":"Hello there","citations":[{"cited_text":"not counted"}]},
+                    {"type":"tool_use","id":"toolu_1","name":"weather","input":{"city": "Paris"}},
+                    {"type":"tool_use","id":"toolu_2","name":"today","input":{}},
+                    {"type":"web_search_tool_result","content":[{"title":"not counted","text":"nor this"}]}],
+                    "stop_reason":"tool_use"}"#,
+                &["Let me think it over", "Hello there", r#"{"city":"Paris"}"#],
+            ),
+            (
+                r#"{"id":"c1","object":"chat.completion","choices":[
+                    {"index":0,"message":{"role":"assistant","content":"Sure, here it is","reasoning_content":"First, the files"},
+                     "logprobs":{"content":[{"token":"not counted"}]},"finish_reason":"stop"},
+                    {"index":1,"message":{"role":"assistant","content":null,"reasoning":"Then the tests","tool_calls":[
+                        {"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"src\"}"}},
+                        {"id":"call_2","type":"function","function":{"name":"read","arguments":"{\"path\":\"docs\"}"}}]}}]}"#,
+                &[
+                    "Sure, here it is",
+                    "First, the files",
+                    "Then the tests",
+                    r#"{"path":"src"}"#,
+                    r#"{"path":"docs"}"#,
+                ],
+            ),
+            (
+                r#"{"id":"resp_1","object":"response","status":"completed","instructions":"not counted","output":[
+                    {"type":"reasoning","summary":[{"type":"summary_text","text":"In short"}],
+                     "content":[{"type":"reasoning_text","text":"At length"}],"encrypted_content":"bm90IGNvdW50ZWQ="},
+                    {"type":"message","role":"assistant","content":[
+                        {"type":"output_text","text":"Done in two steps","annotations":[{"title":"not counted"}]},
+                        {"type":"refusal","refusal":"Not that one"}]},
+                    {"type":"function_call","call_id":"fc_1","name":"find","arguments":"{\"query\":\"rust\"}"},
+                    {"type":"custom_tool_call","call_id":"ct_1","name":"patch","input":"*** Begin Patch"},
+                    {"type":"code_interpreter_call","code":"print(42)","outputs":[{"type":"logs","logs":"not counted"}]},
+                    {"type":"mcp_call","name":"ask","arguments":"{\"q\":1}","output":"not counted"},
+                    {"type":"shell_call","action":{"commands":["ls -l","cat notes"],"timeout_ms":1000,"max_output_length":null}},
+                    {"type":"apply_patch_call","operation":{"type":"update_file","path":"not counted","diff":"@@ -1 +1 @@"}},
+                    {"type":"web_search_call","action":{"type":"search","query":"not counted"}}]}"#,
+                &[
+                    "In short",
+                    "At length",
+                    "Done in two steps",
+                    "Not that one",
+                    r#"{"query":"rust"}"#,
+                    "*** Begin Patch",
+                    "print(42)",
+                    r#"{"q":1}"#,
+                    "ls -l",
+                    "cat notes",
+                    "@@ -1 +1 @@",
+                ],
+            ),
+            (
+                r#"{"candidates":[{"content":{"role":"model","parts":[
+                    {"text":"Thinking first","thought":true},
+                    {"text":"The answer is 42"},
+                    {"inlineData":{"mimeType":"image/png","data":"bm90IGNvdW50ZWQ="}},
+                    {"functionCall":{"name":"get_weather","args":{"city": "Paris"}}}]},"finishReason":"STOP"}],
+                    "modelVersion":"not counted"}"#,
+                &["Thinking first", "The answer is 42", r#"{"city":"Paris"}"#],
+            ),
+            // An error in place of an answer, and answers without any text.
+            (
+                r#"{"error":{"message":"not counted","type":"server_error"},"message":{"content":"nor this"}}"#,
+                &[],
+            ),
+        ];
+        for (json, texts) in cases {
+            let want = tokens_of(texts);
+            assert_eq!(whole(json, json.len()).0, want, "{json}");
+            // Split anywhere, a character in the middle too.
+            for size in [1, 7, 100] {
+                assert_eq!(whole(json, size).0, want, "{size} bytes at once: {json}");
+            }
+            // Blank before it, and again once it was counted.
+            let (tokens, mut answer) = whole(&format!("\r\n {json}\n"), 3);
+            assert_eq!((tokens, answer.end()), (want, 0), "{json}");
+        }
+    }
+
+    /// Of an answer cut off on its way, what came of its text.
+    #[test]
+    fn a_whole_answer_cut_short_is_counted_as_far_as_it_came() {
+        let json = r#"{"choices":[{"message":{"content":"first"}},{"message":{"content":"漢字 and\nmore"}}]}"#;
+        for (until, text) in [
+            (r#"{"choices":[{"mess"#, &[][..]),
+            (r#"first"}},{"message""#, &["first"]),
+            ("漢字 an", &["first", "漢字 an"]),
+            ("漢字 and\\", &["first", "漢字 and"]),
+        ] {
+            let end = json.find(until).unwrap() + until.len();
+            assert_eq!(whole(&json[..end], 9).0, tokens_of(text), "until {until}");
+        }
+        // In an escape.
+        let escaped = r#"{"choices":[{"message":{"content":"so \\ \u0041\ud83d\ude00"}}]}"#;
+        for (until, text) in [
+            (r"so \", "so "),
+            (r"so \\", r"so \"),
+            (r"so \\ \u00", r"so \ "),
+            (r"\u0041", r"so \ A"),
+            (r"\u0041\ud83d", r"so \ A"),
+            (r"\u0041\ud83d\ude", r"so \ A"),
+            (r"\u0041\ud83d\ude00", "so \\ A\u{1f600}"),
+        ] {
+            let end = escaped.find(until).unwrap() + until.len();
+            let tokens = whole(&escaped[..end], 9).0;
+            assert_eq!(tokens, tokens_of(&[text]), "until {until}");
+        }
+        // In the middle of a character.
+        let end = json.find('字').unwrap() + 1;
+        let mut answer = AnswerText::default();
+        answer.push(&json.as_bytes()[..end]);
+        assert_eq!(answer.end(), tokens_of(&["first", "漢"]));
+    }
+
+    /// Only the start of a very large answer is kept, and its text counted.
+    #[test]
+    fn a_very_large_whole_answer_is_kept_in_part() {
+        let bulk = "x ".repeat(4 * MAX_LINE);
+        for (json, texts) in [
+            (
+                format!(
+                    r#"{{"choices":[{{"message":{{"content":"hello"}},"logprobs":"{bulk}"}}]}}"#
+                ),
+                vec!["hello".to_owned()],
+            ),
+            {
+                let start = r#"{"choices":[{"message":{"content":""#;
+                let kept = bulk[..MAX_LINE - start.len()].to_owned();
+                (format!(r#"{start}{bulk}"}}}}]}}"#), vec![kept])
+            },
+        ] {
+            let mut answer = AnswerText::default();
+            for chunk in json.as_bytes().chunks(16 * 1024) {
+                answer.push(chunk);
+                assert!(answer.line.len() <= MAX_LINE);
+            }
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            assert_eq!(answer.end(), tokens_of(&texts));
+            assert_eq!(answer.line.capacity(), 0, "let go");
+        }
+    }
+
+    /// What isn't JSON from its first byte on is no whole answer.
+    #[test]
+    fn other_bodies_have_no_text_at_their_end() {
+        for body in [
+            &b"\x1f\x8b\x08\x00{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}"[..],
+            b"upstream error: {\"choices\":[{\"message\":{\"content\":\"hi\"}}]}",
+            b"data: {\"choices\":[{\"message\":{\"content\":\"hi\"}}]}",
+            b"",
+            b" \n",
+        ] {
+            let mut answer = AnswerText::default();
+            assert_eq!((answer.push(body), answer.end()), (0, 0));
+        }
+    }
+
+    /// The provider's counts in a whole answer, each in its format's place.
+    #[test]
+    fn a_whole_answers_usage_is_read() {
+        let usage = |input, cache_read, cache_write| ProviderUsage {
+            prompt: Some(PromptTokens {
+                input,
+                cache_read,
+                cache_write,
+            }),
+            output: Some(20),
+            start_output: None,
+            finished: true,
+        };
+        for (json, want) in [
+            (
+                r#"{"type":"message","content":[],"usage":{"input_tokens":30,"cache_read_input_tokens":900,"cache_creation_input_tokens":70,"output_tokens":20}}"#,
+                usage(1_000, Some(900), Some(70)),
+            ),
+            (
+                r#"{"choices":[{"message":{"content":"a"}}],"usage":{"prompt_tokens":1000,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":600}}}"#,
+                usage(1_000, Some(600), None),
+            ),
+            (
+                r#"{"object":"response","output":[],"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":600},"output_tokens":20}}"#,
+                usage(1_000, Some(600), None),
+            ),
+            (
+                r#"{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":5,"thoughtsTokenCount":15}}"#,
+                usage(1_000, None, None),
+            ),
+        ] {
+            assert_eq!(whole(json, 10).1.usage(), want, "{json}");
+        }
+        // None given, or only zeros, which are no counts.
+        for json in [
+            r#"{"choices":[{"message":{"content":"a"}}]}"#,
+            r#"{"choices":[{"message":{"content":"a"}}],"usage":null}"#,
+            r#"{"type":"message","content":[],"usage":{"input_tokens":0,"output_tokens":0}}"#,
+        ] {
+            let usage = whole(json, 10).1.usage();
+            assert_eq!((usage.prompt, usage.output), (None, None), "{json}");
+        }
+    }
+
     #[test]
     fn split_events_are_counted_once() {
         let text = "split across two chunks of the stream";
@@ -882,6 +1394,36 @@ mod tests {
         for chunk in chunks {
             assert_eq!(AnswerText::default().push(chunk.as_bytes()), 0, "{chunk}");
         }
+    }
+
+    /// An answer isn't kept to be counted when its text decides nothing.
+    #[test]
+    fn text_is_wanted_until_the_charge_is_known() {
+        let counted = |status, output| {
+            let tallies = Tallies::new();
+            let id = tallies.open();
+            tallies.set_status(&id, status);
+            tallies.counted(&id, PromptTokens::default(), output);
+            tallies.wants_text(&id)
+        };
+        assert!(counted(200, None));
+        assert!(counted(200, Some(0)), "no count, if there is text");
+        assert!(!counted(200, Some(20)));
+        assert!(!counted(429, None));
+
+        let tallies = Tallies::new();
+        let id = tallies.open();
+        assert!(tallies.wants_text(&id));
+        // So far: a stream's counts.
+        let output = Some(5);
+        let so_far = ProviderUsage {
+            output,
+            ..ProviderUsage::default()
+        };
+        tallies.set_usage(&id, so_far);
+        assert!(tallies.wants_text(&id));
+        tallies.reported(&id).unwrap();
+        assert!(!tallies.wants_text(&id), "charged already");
     }
 
     #[tokio::test]

@@ -40,7 +40,8 @@
 //! 4. not so otherwise: the provider's last counts if the stream hook saw
 //!    them, else an estimate, the prompt plus the answer text the hook
 //!    tallied, at the admin's prices or else at Sekisho's copy of
-//!    agentgateway's catalog.
+//!    agentgateway's catalog. What agentgateway's catalog made of the very
+//!    same counts comes before the copy, which knows fewer prices.
 //!
 //! Each request becomes one row in `model_calls`, written together with what
 //! it adds to the budgets (D364). The request's ID makes it count once: a
@@ -398,7 +399,7 @@ fn tokens(prompt: &PromptTokens, output: u64) -> Tokens {
     }
 }
 
-fn is_error(status: u16) -> bool {
+pub(crate) fn is_error(status: u16) -> bool {
     !(200..300).contains(&status)
 }
 
@@ -465,6 +466,7 @@ impl Charger {
             let mut start = self.start(&report.caller, report.prompt(), true);
             start.output = report.counts.get(&Measure::Output).copied();
             start.catalog = report.catalog_cost();
+            start.status = status;
             if self.watch(&report.request, start.clone()) {
                 return;
             }
@@ -478,11 +480,11 @@ impl Charger {
     fn complete(&self, report: &Report) -> Option<u64> {
         let output = *report.counts.get(&Measure::Output)?;
         let last = match report.counts.get(&Measure::Finished) {
+            // No tokens: right only if the answer had no text, which its end
+            // tells.
+            _ if output == 0 => false,
             // Only a buffered answer is reported with its status, and whole.
             _ if report.status().is_some() => true,
-            // No tokens: right only if the answer had no text, which the
-            // stream's end tells.
-            _ if output == 0 => false,
             Some(finished) => *finished > 0,
             // The gateway still runs a config that doesn't say.
             None => !self.tallies.stale(&report.request, output),
@@ -661,6 +663,7 @@ impl Charger {
             prompt,
             output: None,
             catalog: None,
+            status: None,
             from_response,
             context: self.context(caller),
         }
@@ -736,7 +739,7 @@ impl Charger {
             tracing::debug!(request = id, "another Sekisho recorded this request");
             return;
         }
-        match tally.status {
+        match tally.status.or(start.status) {
             Some(status) if !is_error(status) => {
                 self.record_estimate(id, &start, Some(status), Some(tally))
                     .await;
@@ -845,8 +848,9 @@ impl Charger {
     /// estimate: the prompt plus the tallied answer, scaled for Claude, at the
     /// admin's prices or else Sekisho's copy of agentgateway's catalog. The
     /// provider's own counts win where the hook saw them. Of an answer that
-    /// broke off, the largest count anyone gave is the nearest. Without a price
-    /// for the model here, the charge is what agentgateway's report came to.
+    /// broke off, the largest count anyone gave is the nearest. Without an
+    /// admin's price, the charge is what agentgateway's report came to if it
+    /// was of these counts, or if the catalog here has no price for the model.
     async fn record_estimate(
         &self,
         request: &str,
@@ -890,6 +894,19 @@ impl Charger {
             // which isn't a cost of 0.
             (Some(_), _) if prompt == PromptTokens::default() && output == 0 => {
                 Priced::unpriced(Tokens::default(), true)
+            }
+            // Exactly these counts: agentgateway knows prices that the copy of
+            // its catalog doesn't, such as that of writes to a 1-hour cache.
+            (Some((_, PricedBy::Catalog)), Some((total, spend)))
+                if (start.prompt, start.output) == (prompt, Some(output)) =>
+            {
+                Priced {
+                    tokens: tokens(&prompt, output),
+                    spend,
+                    total,
+                    priced_by: PricedBy::Catalog,
+                    estimated,
+                }
             }
             (Some((rates, priced_by)), _) => {
                 Priced::at(&rates, &prompt, output, priced_by, estimated)

@@ -776,3 +776,316 @@ async fn attributes_without_the_secret_or_for_a_token_count_charge_nothing() {
     }
     rig.rows(0).await;
 }
+
+const RESPONSES: &str = "/env/data-team/openai/v1/responses";
+const GEMINI: &str = "/env/data-team/gemini/v1beta/models/gpt-priced:generateContent";
+
+/// `{"choices":[{"message":{"content":"hello"}}]}`, gzipped.
+const GZIPPED: &[u8] = &[
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xab, 0x56, 0x4a, 0xce, 0xc8, 0xcf,
+    0x4c, 0x4e, 0x2d, 0x56, 0xb2, 0x8a, 0xae, 0x56, 0xca, 0x4d, 0x2d, 0x2e, 0x4e, 0x4c, 0x4f, 0x55,
+    0xb2, 0xaa, 0x56, 0x4a, 0xce, 0xcf, 0x2b, 0x49, 0xcd, 0x2b, 0x51, 0xb2, 0x52, 0xca, 0x48, 0xcd,
+    0xc9, 0xc9, 0x57, 0xaa, 0xad, 0x8d, 0xad, 0x05, 0x00, 0x82, 0x75, 0xe9, 0xe0, 0x2d, 0x00, 0x00,
+    0x00,
+];
+
+/// A whole Chat Completions answer, without usage.
+fn whole_answer() -> Value {
+    json!({ "id": "c-1", "object": "chat.completion", "choices": [{ "index": 0,
+        "message": { "role": "assistant", "content": "hello" }, "finish_reason": "stop" }] })
+}
+
+/// An answer that comes whole from a host that gives no usage: its text is
+/// counted, as a stream's is, in every format a client can ask for.
+#[tokio::test]
+async fn a_whole_answer_without_usage_is_charged_for_its_text() {
+    let mut rig = rig().await;
+    let entries = rig.entries("gpt-priced");
+    let mut ids = Vec::new();
+    for (path, answer) in [
+        (CHAT, whole_answer()),
+        (
+            MESSAGES,
+            json!({ "type": "message", "content": [{ "type": "text", "text": "hello" }],
+                "usage": { "input_tokens": 0, "output_tokens": 0 } }),
+        ),
+        (
+            RESPONSES,
+            json!({ "object": "response", "status": "completed", "output": [{ "type": "message",
+                "content": [{ "type": "output_text", "text": "hello" }] }] }),
+        ),
+        (
+            GEMINI,
+            json!({ "candidates": [{ "content": { "parts": [{ "text": "hello" }] },
+                "finishReason": "STOP" }] }),
+        ),
+    ] {
+        let mut relay = Relay::open(&rig.a, path, &rig.token, &entries).await;
+        let start = rig.start("gpt-priced", &relay.id, 1_000);
+        rig.a.rls.should_rate_limit(start).await.unwrap();
+        let report = [("prompt", 0), ("finished", 1), ("status", 200)];
+        let report = rig.call("gpt-priced", &relay.id, &report);
+        rig.a.rls.should_rate_limit(report).await.unwrap();
+        // In an answer it translated, agentgateway writes zeros for the
+        // counts that nobody gave.
+        let known: &[(&str, f64)] = match path {
+            MESSAGES => &[("prompt", 0.0), ("output", 0.0)],
+            _ => &[],
+        };
+        relay.answered(200, known).await;
+        // In three chunks.
+        let body = answer.to_string().into_bytes();
+        for part in body.chunks(body.len().div_ceil(3)) {
+            relay.body(part).await;
+        }
+        ids.push((path, relay.id.clone()));
+    }
+    let rows = rig.rows(ids.len()).await;
+    for (path, id) in ids {
+        let row = rows.iter().find(|r| r["request_id"] == id.as_str());
+        // One token at $15 a million.
+        assert_eq!(
+            pick(row.expect("its row"), &FIGURES),
+            [
+                json!(1_000),
+                json!(1),
+                json!(3_015),
+                json!(true),
+                json!(200)
+            ],
+            "{path}"
+        );
+    }
+}
+
+/// The provider's counts of a whole answer are the charge, and no estimate,
+/// whatever its text comes to: reported, or known only from its headers, or
+/// (a host that answers a stream's request whole) only from its body. What
+/// agentgateway made of them comes before the body's own: it counts reasoning
+/// that a host leaves out of `completion_tokens`.
+#[tokio::test]
+async fn a_whole_answer_with_usage_is_charged_its_counts_once() {
+    let mut rig = rig().await;
+    let entries = rig.entries("gpt-priced");
+    let mut answer = whole_answer();
+    answer["choices"][0]["message"]["content"] = json!("hello ".repeat(100));
+    answer["usage"] = json!({ "prompt_tokens": 1_000, "completion_tokens": 20 });
+    let counts = [("prompt", 1_000.0), ("output", 30.0)];
+    let cases = [
+        (true, &counts[..], 30),
+        (false, &counts, 30),
+        (false, &[], 20),
+    ];
+    for (n, (reported, known, output)) in cases.into_iter().enumerate() {
+        let mut relay = Relay::open(&rig.a, CHAT, &rig.token, &entries).await;
+        let start = rig.start("gpt-priced", &relay.id, 900);
+        rig.a.rls.should_rate_limit(start).await.unwrap();
+        if reported {
+            let report = [("input", 1_000), ("output", 30), ("status", 200)];
+            let report = rig.call("gpt-priced", &relay.id, &report);
+            rig.a.rls.should_rate_limit(report).await.unwrap();
+        }
+        relay.answered(200, known).await;
+        relay.body(answer.to_string()).await;
+        drop(relay);
+        let row = rig.rows(n + 1).await.remove(n);
+        assert_eq!(
+            pick(&row, &FIGURES),
+            [
+                json!(1_000),
+                json!(output),
+                json!(3_000 + 15 * output),
+                json!(false),
+                json!(200)
+            ]
+        );
+    }
+}
+
+/// A host that counts only the prompt: agentgateway reports 0 output tokens,
+/// which is no count of an answer with text, whole or streamed. Of one
+/// without text it is.
+#[tokio::test]
+async fn a_whole_answers_count_of_0_is_exact_only_without_text() {
+    let mut rig = rig().await;
+    let entries = rig.entries("gpt-priced");
+    let empty = json!({ "choices": [{ "message": { "content": "" }, "finish_reason": "stop" }] });
+    for (n, (mut answer, output)) in [(whole_answer(), 1), (empty, 0)].into_iter().enumerate() {
+        // As agentgateway passes it on: a count the host left out is 0.
+        answer["usage"] = json!({ "prompt_tokens": 1_000, "completion_tokens": 0 });
+        let mut relay = Relay::open(&rig.a, CHAT, &rig.token, &entries).await;
+        let start = rig.start("gpt-priced", &relay.id, 1_000);
+        rig.a.rls.should_rate_limit(start).await.unwrap();
+        let report = [("input", 1_000), ("output", 0), ("status", 200)];
+        let report = rig.call("gpt-priced", &relay.id, &report);
+        rig.a.rls.should_rate_limit(report).await.unwrap();
+        relay
+            .answered(200, &[("prompt", 1_000.0), ("output", 0.0)])
+            .await;
+        relay.body(answer.to_string()).await;
+        drop(relay);
+        let row = rig.rows(n + 1).await.remove(n);
+        assert_eq!(
+            pick(&row, &FIGURES),
+            [
+                json!(1_000),
+                json!(output),
+                json!(3_000 + 15 * output),
+                json!(output > 0),
+                json!(200)
+            ]
+        );
+    }
+}
+
+/// An error isn't charged, though it came with text. A compressed answer can't
+/// be read, so it is charged its prompt, and never for its bytes.
+/// (agentgateway decompresses answers before the stream hook.)
+#[tokio::test]
+async fn an_error_or_an_unreadable_answer_is_not_charged_for_text() {
+    let rig = rig().await;
+    let entries = rig.entries("gpt-priced");
+    let error = whole_answer().to_string().into_bytes();
+    for (n, (status, body, figures)) in [
+        (
+            429,
+            error,
+            [json!(0), json!(0), Value::Null, json!(false), json!(429)],
+        ),
+        (
+            200,
+            GZIPPED.to_vec(),
+            [
+                json!(1_000),
+                json!(0),
+                json!(3_000),
+                json!(true),
+                json!(200),
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut relay = Relay::open(&rig.a, CHAT, &rig.token, &entries).await;
+        relay.answered(status, &[("prompt", 1_000.0)]).await;
+        relay.body(body).await;
+        drop(relay);
+        let row = rig.rows(n + 1).await.remove(n);
+        assert_eq!(pick(&row, &FIGURES), figures, "{status}");
+    }
+}
+
+/// An answer that has no output, as one that only writes the prompt's cache
+/// (Anthropic's `max_tokens: 0`) or a prompt Gemini blocks: charged what
+/// agentgateway counted and, without an admin's price, what it cost by its
+/// catalog, which knows prices that Sekisho's copy doesn't.
+#[tokio::test]
+async fn an_answer_without_output_is_charged_what_was_reported() {
+    let mut rig = rig().await;
+    let written = [
+        ("prompt", 100_000.0),
+        ("cache_read", 0.0),
+        ("cache_write", 100_000.0),
+        ("output", 0.0),
+    ];
+    let blocked = json!({ "promptFeedback": { "blockReason": "SAFETY" },
+        "usageMetadata": { "promptTokenCount": 1_000, "totalTokenCount": 1_000 } });
+    let cases = [
+        // Cached for an hour, at $20 a million.
+        (
+            "claude-fable-5",
+            MESSAGES,
+            &[
+                ("input", 100_000),
+                ("cache_read", 0),
+                ("cache_write", 100_000),
+                ("output", 0),
+                ("catalog", 2_000_000),
+                ("cost_cache_write", 2_000_000),
+                ("status", 200),
+            ][..],
+            &written[..],
+            json!({ "type": "message", "content": [], "usage": { "input_tokens": 0,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 100_000,
+                "output_tokens": 0 } }),
+            [json!(100_000), json!(2_000_000), json!("catalog")],
+        ),
+        // At the admin's price for cache writes, which the body doesn't name
+        // as OpenAI's API has no field for them.
+        (
+            "claude-priced",
+            CHAT,
+            &[
+                ("input", 100_000),
+                ("cache_read", 0),
+                ("cache_write", 100_000),
+                ("output", 0),
+                ("status", 200),
+            ],
+            &written,
+            json!({ "choices": [{ "message": { "content": null }, "finish_reason": "length" }],
+                "usage": { "prompt_tokens": 100_000, "completion_tokens": 0 } }),
+            [json!(100_000), json!(375_000), json!("admin")],
+        ),
+        (
+            "gpt-priced",
+            GEMINI,
+            &[("input", 1_000), ("output", 0), ("status", 200)],
+            &[("prompt", 1_000.0), ("output", 0.0)],
+            blocked.clone(),
+            [Value::Null, json!(3_000), json!("admin")],
+        ),
+        // Known from its body alone.
+        (
+            "gpt-priced",
+            GEMINI,
+            &[("prompt", 0), ("status", 200)],
+            &[],
+            blocked,
+            [Value::Null, json!(3_000), json!("admin")],
+        ),
+    ];
+    for (n, (model, path, report, known, answer, figures)) in cases.into_iter().enumerate() {
+        let entries = rig.entries(model);
+        let mut relay = Relay::open(&rig.a, path, &rig.token, &entries).await;
+        let start = rig.start(model, &relay.id, 900);
+        rig.a.rls.should_rate_limit(start).await.unwrap();
+        let report = rig.call(model, &relay.id, report);
+        rig.a.rls.should_rate_limit(report).await.unwrap();
+        relay.answered(200, known).await;
+        relay.body(answer.to_string()).await;
+        drop(relay);
+        let row = rig.rows(n + 1).await.remove(n);
+        let charged = pick(&row, &["cache_write_tokens", "cost_total", "priced_by"]);
+        assert_eq!(charged, figures, "{n}: {row}");
+        let exact = pick(&row, &["output_tokens", "estimated", "status"]);
+        assert_eq!(exact, [json!(0), json!(false), json!(200)], "{n}: {row}");
+    }
+}
+
+/// The provider answered and counted the prompt, and the stream hook was cut
+/// off before it saw any of it, as by a revoked key: charged all the same.
+#[tokio::test]
+async fn an_answer_reported_before_its_stream_was_cut_is_charged() {
+    let mut rig = rig().await;
+    let entries = rig.entries("gpt-priced");
+    let relay = Relay::open(&rig.a, CHAT, &rig.token, &entries).await;
+    let start = rig.start("gpt-priced", &relay.id, 900);
+    rig.a.rls.should_rate_limit(start).await.unwrap();
+    let report = [("input", 1_000), ("output", 0), ("status", 200)];
+    let report = rig.call("gpt-priced", &relay.id, &report);
+    rig.a.rls.should_rate_limit(report).await.unwrap();
+    drop(relay);
+    // Nobody saw whether there was text.
+    assert_eq!(
+        pick(&rig.rows(1).await[0], &FIGURES),
+        [
+            json!(1_000),
+            json!(0),
+            json!(3_000),
+            json!(true),
+            json!(200)
+        ]
+    );
+}

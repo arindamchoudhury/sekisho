@@ -660,7 +660,7 @@ fn provider_block(p: &ProviderEntry) -> Value {
         _ => {}
     }
     // agentgateway counts each prompt before sending it, for estimating
-    // streams that end early.
+    // answers that come without their usage.
     params.insert("tokenize".into(), json!(true));
     json!({
         "name": p.name.as_str(),

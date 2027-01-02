@@ -21,9 +21,9 @@ and what they carried.
 > gateway:** an admin API for providers, models, environments, environment keys
 > and dollar budgets; gateway configuration live in under a second; key and
 > budget checks on every request, with spend recorded at the admin's prices
-> (or else the gateway's catalog price) and an estimate charged for streams
-> that end early; and running streams cut about a second after a key is
-> revoked. Providers can be Anthropic, OpenAI, Gemini, Amazon Bedrock, Azure
+> (or else the gateway's catalog price) and an estimate charged for answers
+> without the provider's usage; and running streams cut about a second after
+> a key is revoked. Providers can be Anthropic, OpenAI, Gemini, Amazon Bedrock, Azure
 > (Azure OpenAI, or Claude on Foundry) or any OpenAI-compatible endpoint,
 > such as an open-weight host (Scaleway, Groq, DeepSeek, an Ollama server;
 > twelve hosts come as presets), with an API key, AWS access keys, an Entra
@@ -155,7 +155,8 @@ and what they carried.
     for fast service tiers, unless the admin sets a model's own.
   - A stream that ends before the provider reports its usage (Esc, a dropped
     connection, a revoked key) is charged an estimate: its prompt plus the
-    answer that reached the client. Each request is charged once.
+    answer that reached the client. So is any answer from a host that
+    reports no usage. Each request is charged once.
   - Budgets and spend are shown in your currency: an admin picks the
     display currency and sets its exchange rate. Underneath, Sekisho records
     spend in US dollars, the currency providers price in.

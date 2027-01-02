@@ -1685,6 +1685,42 @@ migrations **(our call** on the libraries).
     stream that ended before any answer reached the client (agentgateway's
     own error, such as an unreachable provider) is charged nothing, like a
     provider error **(our call, 2026-11-11, from plan 1c's review)**.
+  - **An answer that comes whole without its usage is charged an estimate
+    too (our call, 2027-01-02, D410, issue #68).** Until then only a
+    stream's text was counted, so a whole JSON answer without `usage` was
+    charged for its prompt alone. The stream hook now keeps such an answer
+    and counts its text when it ends: the same fields that a stream of it
+    counts, in each API format, reasoning and tool arguments included. Usage
+    is optional in OpenAI's and Gemini's schemas. What Sekisho does with it:
+    - the provider's counts come first: agentgateway's, from its report or
+      with the answer's headers, then those in the body, if all of it fits
+      in the 1 MiB that is kept. When the headers came with an output
+      count above 0, and for an error, the answer is neither kept nor read;
+    - an output count of 0 is one only of an answer without text, as for
+      streams, so the answer's end decides it. Without text, it is charged
+      agentgateway's counts, and its catalog cost where there is no admin
+      price: an answer that only writes the prompt's cache has such a count;
+    - the provider answered if agentgateway reported a 2xx status, also
+      when the stream hook was cut off before it saw the headers;
+    - at most the first 1 MiB of the body is kept (agentgateway buffers up
+      to 32 MiB), as of a streamed line. What is beyond it isn't counted:
+      as text, 1 MiB is over 200,000 tokens of English, more than a model
+      writes in one answer. An answer that is cut short, or longer, is read
+      as far as it came;
+    - not read: Gemini's stream as a JSON array (`streamGenerateContent`
+      without `alt=sse`), by D210;
+    - known limit: when the report of an answer without output reaches
+      another replica than the one that relayed it, the relaying one charges
+      it without agentgateway's catalog cost, at Sekisho's copy of the
+      catalog;
+    - agentgateway decompresses an answer before the hook sees it and
+      compresses it again after. A body that isn't JSON is charged its
+      prompt alone.
+
+    LiteLLM and Obot record such an answer as free, and ACH reads LiteLLM's
+    figures; New API estimates it, for Chat Completions without the tool
+    calls, and keeps the whole body in memory. Research:
+    `.private/research/whole-answer-estimates.md`.
   - Each request is charged exactly once, however it ends **(our call)**.
   - Each estimated charge is logged with its key, model and token counts;
     budgets show no separate "estimated" figure in release 1 **(our call)**.
@@ -3207,8 +3243,9 @@ migrations **(our call** on the libraries).
     window. The replica that relays an answer charges it: the stream hook
     is told whom to charge by `requestAttributes`, rendered with the
     descriptors' own entries and the charge secret. A report is complete
-    when it has a status (a buffered answer) or the `finished` measure says
-    the answer ended; any other never charges on its own, so a host that
+    when it has an output count above 0, and a status (a buffered answer)
+    or a `finished` measure that says the answer ended (a count of 0 is
+    decided when the answer ends, D410); any other never charges on its own, so a host that
     sends its usage in every chunk is charged its last count, not its
     first. Another replica keeps an incomplete report (at most 4,096) and
     charges it only when the relaying one is gone: a request's ID starts
@@ -5166,6 +5203,9 @@ real install yet:
 
 **Our calls, open to change:**
 
+- An answer that comes whole without its usage is charged for its text too, as
+  a stream is, from at most its first 1 MiB (2027-01-02; D410, section 9.6,
+  issue #68).
 - What GitHub Actions runs (2026-12-27; D386, section 10): the Makefile's
   `lint`, `images`, `test` and `unix` for a push, the end-to-end suites it is told
   when started by hand, with GitHub's own actions pinned by commit and no

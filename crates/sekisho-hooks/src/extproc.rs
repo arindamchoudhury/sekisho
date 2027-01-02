@@ -19,8 +19,8 @@
 //!
 //! It also gives each request a [`Tallies`] ID, answered as dynamic metadata
 //! (`extproc.sekisho_request` in agentgateway's CEL), and counts the answer
-//! text of every chunk it relays, for the spend estimate when a stream ends
-//! before the provider reports its usage.
+//! text of every chunk it relays, for the spend estimate when an answer ends
+//! without the provider's usage.
 //!
 //! An MCP request gets an ID the same way, and each `tools/call` is recorded
 //! under it when its stream ends (D373). An A2A call already has one, from
@@ -327,7 +327,6 @@ async fn guard(
     // Set for an A2A call that came with its ID. Recorded when this function
     // ends, however it ends.
     let mut call_end: Option<AgentCallEnd> = None;
-    let mut text = AnswerText::default();
     tokio::pin!(ending);
     loop {
         let next = tokio::select! {
@@ -566,11 +565,12 @@ async fn guard(
         }
         // Only what is relayed counts: a refused chunk never reaches the client.
         let mut metadata = None;
-        match (&message, &tally) {
+        match (&message, &mut tally) {
             (Message::RequestHeaders(headers), None) => {
                 let opened = OpenTally {
                     id: tallies.open(),
                     tallies: tallies.clone(),
+                    text: Some(AnswerText::default()),
                 };
                 if !counts_tokens(headers) {
                     charger.begin(&opened.id, &attributes);
@@ -584,14 +584,11 @@ async fn guard(
                     tallies.set_status(&t.id, status);
                 }
                 charger.answered(&t.id, &attributes);
-            }
-            (Message::ResponseBody(body), Some(t)) => {
-                let before = text.usage();
-                tallies.add(&t.id, text.push(&body.body));
-                if text.usage() != before {
-                    tallies.set_usage(&t.id, text.usage());
+                if !tallies.wants_text(&t.id) {
+                    t.text = None;
                 }
             }
+            (Message::ResponseBody(body), Some(t)) => t.read(|text| text.push(&body.body)),
             _ => {}
         }
         let mut response = answer(message);
@@ -664,10 +661,27 @@ impl Step {
 struct OpenTally {
     id: String,
     tallies: Tallies,
+    /// `None` once it is known that the answer's text decides nothing.
+    text: Option<AnswerText>,
+}
+
+impl OpenTally {
+    /// Adds the tokens that `count` finds, and the usage it comes by.
+    fn read(&mut self, count: impl FnOnce(&mut AnswerText) -> u64) {
+        let Some(text) = &mut self.text else {
+            return;
+        };
+        let before = text.usage();
+        self.tallies.add(&self.id, count(text));
+        if text.usage() != before {
+            self.tallies.set_usage(&self.id, text.usage());
+        }
+    }
 }
 
 impl Drop for OpenTally {
     fn drop(&mut self) {
+        self.read(AnswerText::end);
         self.tallies.finish(&self.id);
     }
 }

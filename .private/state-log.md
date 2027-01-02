@@ -1864,3 +1864,25 @@ below are as of then.
   `3bb4f713`, tag `sekisho-v1.8.1-4`): before it `3d250d1b` (a target read whole from one config,
   tag `sekisho-v1.8.1-3`, image index `sha256:2ab3e49a…8774`, pushed and pinned 2026-12-27); before it `ac3c24da` (#4670 cherry-picked, tag `sekisho-v1.8.1-2`, image index `sha256:60c48ac6…1de5`, pushed 2026-12-15; before it `7c706b39`, Node 24 actions, pushed
   2026-12-08); tag `sekisho-v1.8.1-1` is on `a4e6d82b`.
+
+## 2027-01-02: issue #68, whole answers without usage (D410)
+
+- A whole JSON answer without `usage` was charged for its prompt alone: the
+  stream hook read only `data:` lines. `AnswerText` in
+  `crates/sekisho-hooks/src/tally.rs` now keeps such an answer (at most
+  1 MiB) and counts its text at its end, with a reader that takes an answer
+  cut short as far as it came. In `ratelimit.rs`, a whole answer reported
+  with 0 output tokens is decided at its end too, like a stream.
+- The mock model leaves `usage` out of a whole answer with
+  `x-mock-usage: none`, and compresses one with `x-mock-encoding: gzip`; the
+  `spend` suite has a test of both.
+- Research: `.private/research/whole-answer-estimates.md`.
+- Three Opus reviewers and a judge: 11 findings, all upheld, none critical.
+  The one that mattered: an answer whose output count really is 0 (a prompt
+  cache filled with `max_tokens: 0`, a prompt Gemini blocks) lost
+  agentgateway's own counts and catalog cost, up to 37.5% too little. Fixed,
+  each with a test seen failing first.
+- Left open: the same answer when its report reaches another replica (belongs
+  to issue #39), and Gemini's stream as a JSON array (D210).
+- Windows: 599 tests of `sekisho-hooks`, `sekisho-gateway` and
+  `sekisho-testkit` passed. The `spend` suite is to run on GitHub.
